@@ -131,6 +131,8 @@ Schemas live under `schemas/` (`methods/<name>.params.json` / `.result.json`, `e
   - Params: `EditorReadBufferParams` · Result: `EditorReadBufferResult`
 - **`editor.write_buffer`** — Write whole-buffer content through the editor (respecting unsaved state); returns the new base.
   - Params: `EditorWriteBufferParams` · Result: `EditorWriteBufferResult`
+- **`editor.patch_buffer`** — Apply a region-scoped patch to an open buffer: replace a tracked anchor's text (verified by its section hash) or apply non-overlapping range edits (verified by changedtick); returns the new base and, in anchor mode, the new section hash.
+  - Params: `EditorPatchBufferParams` · Result: `EditorPatchBufferResult`
 - **`editor.selection`** — Return the editor's current selection range, or empty when there is only a cursor.
   - Params: `EditorSelectionParams` · Result: `EditorSelectionResult`
 - **`editor.open`** — Open files in editor buffers for in-place review (read-only affordance).

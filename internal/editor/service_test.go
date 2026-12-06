@@ -10,6 +10,7 @@ import (
 
 	"github.com/dusto/tend/api"
 	"github.com/dusto/tend/internal/client"
+	"github.com/dusto/tend/internal/patch"
 	"github.com/dusto/tend/internal/rpc"
 	"github.com/dusto/tend/internal/session"
 )
@@ -21,7 +22,16 @@ type fakeEditor struct {
 	opened  []string
 	diffed  *api.EditorDiffParams
 	diagURI string
+	patched *api.EditorPatchBufferParams
 }
+
+// Fake editor patch_buffer state: one tracked anchor holding patchSection, in a
+// buffer at changedtick patchTick.
+const (
+	patchAnchor  = "sec1"
+	patchSection = "old section\n"
+	patchTick    = int64(7)
+)
 
 func (e *fakeEditor) handle(_ context.Context, req *rpc.Request) (any, error) {
 	e.calls = append(e.calls, req.Method)
@@ -36,6 +46,11 @@ func (e *fakeEditor) handle(_ context.Context, req *rpc.Request) (any, error) {
 		_ = json.Unmarshal(req.Params, &p)
 		tick := int64(8)
 		return api.EditorWriteBufferResult{Base: api.FileBase{ChangedTick: &tick}}, nil
+	case MethodPatchBuffer:
+		var p api.EditorPatchBufferParams
+		_ = json.Unmarshal(req.Params, &p)
+		e.patched = &p
+		return fakePatchBuffer(p)
 	case MethodSelection:
 		return api.EditorSelectionResult{
 			URI:   "file:///repo/a.go",
@@ -62,6 +77,30 @@ func (e *fakeEditor) handle(_ context.Context, req *rpc.Request) (any, error) {
 		}, nil
 	}
 	return nil, &rpc.Error{Code: rpc.CodeMethodNotFound, Message: req.Method}
+}
+
+// fakePatchBuffer answers editor.patch_buffer the way a real editor does:
+// anchor mode verifies the anchor's section hash, range mode verifies the
+// changedtick, and a stale base is reported as an ErrConflict rpc error.
+func fakePatchBuffer(p api.EditorPatchBufferParams) (any, error) {
+	conflict := func() error {
+		data, _ := json.Marshal(api.ConflictData{URI: p.URI})
+		return &rpc.Error{Code: api.ErrConflict, Message: "stale base", Data: data}
+	}
+	next := patchTick + 1
+	if p.AnchorID != "" {
+		if p.AnchorID != patchAnchor || (p.BaseSectionHash != "" && p.BaseSectionHash != patch.ContentHash([]byte(patchSection))) {
+			return nil, conflict()
+		}
+		return api.EditorPatchBufferResult{
+			Base:        api.FileBase{ChangedTick: &next},
+			SectionHash: patch.ContentHash([]byte(p.NewText)),
+		}, nil
+	}
+	if p.Base.ChangedTick == nil || *p.Base.ChangedTick != patchTick {
+		return nil, conflict()
+	}
+	return api.EditorPatchBufferResult{Base: api.FileBase{ChangedTick: &next}}, nil
 }
 
 // boundFixture wires a session bound to an editor whose connection is a live
@@ -243,5 +282,106 @@ func TestServiceOwnerWithoutCallerUnavailable(t *testing.T) {
 
 	if _, err := svc.Selection(ctx(t), "s1"); !errors.Is(err, ErrEditorUnavailable) {
 		t.Errorf("owner-without-caller err = %v, want ErrEditorUnavailable", err)
+	}
+}
+
+func TestServicePatchBuffer(t *testing.T) {
+	tick := func(v int64) *int64 { return &v }
+	const uri = "file:///repo/a.go"
+	tests := []struct {
+		name         string
+		params       api.EditorPatchBufferParams
+		wantTick     int64
+		wantHash     string
+		wantConflict bool
+	}{
+		{
+			name: "anchor mode",
+			params: api.EditorPatchBufferParams{
+				URI:             uri,
+				AnchorID:        patchAnchor,
+				BaseSectionHash: patch.ContentHash([]byte(patchSection)),
+				NewText:         "new section\n",
+			},
+			wantTick: patchTick + 1,
+			wantHash: patch.ContentHash([]byte("new section\n")),
+		},
+		{
+			name: "range edits mode",
+			params: api.EditorPatchBufferParams{
+				URI: uri,
+				Edits: []api.TextEdit{{
+					Range:   api.Range{Start: api.Position{Line: 0, ByteCol: 8}, End: api.Position{Line: 0, ByteCol: 9}},
+					NewText: "b",
+				}},
+				Base: api.FileBase{ChangedTick: tick(patchTick)},
+			},
+			wantTick: patchTick + 1,
+		},
+		{
+			name: "anchor section changed conflicts",
+			params: api.EditorPatchBufferParams{
+				URI:             uri,
+				AnchorID:        patchAnchor,
+				BaseSectionHash: patch.ContentHash([]byte("someone else's edit\n")),
+				NewText:         "new section\n",
+			},
+			wantConflict: true,
+		},
+		{
+			name: "stale changedtick conflicts",
+			params: api.EditorPatchBufferParams{
+				URI:   uri,
+				Edits: []api.TextEdit{{NewText: "x"}},
+				Base:  api.FileBase{ChangedTick: tick(patchTick - 1)},
+			},
+			wantConflict: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, editor := boundFixture(t)
+			res, err := svc.PatchBuffer(ctx(t), "s1", tt.params)
+			if tt.wantConflict {
+				var rerr *rpc.Error
+				if !errors.As(err, &rerr) || rerr.Code != api.ErrConflict {
+					t.Fatalf("PatchBuffer err = %v, want ErrConflict rpc error", err)
+				}
+				var data api.ConflictData
+				if jerr := json.Unmarshal(rerr.Data, &data); jerr != nil || data.URI != uri {
+					t.Errorf("conflict data = %s (%v), want uri %q", rerr.Data, jerr, uri)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("PatchBuffer: %v", err)
+			}
+			if res.Base.ChangedTick == nil || *res.Base.ChangedTick != tt.wantTick {
+				t.Errorf("Base = %+v, want changedtick %d", res.Base, tt.wantTick)
+			}
+			if res.SectionHash != tt.wantHash {
+				t.Errorf("SectionHash = %q, want %q", res.SectionHash, tt.wantHash)
+			}
+			// The params reach the editor intact.
+			got := editor.patched
+			if got == nil || got.URI != uri || got.AnchorID != tt.params.AnchorID ||
+				got.NewText != tt.params.NewText || len(got.Edits) != len(tt.params.Edits) {
+				t.Errorf("editor received %+v, want %+v", got, tt.params)
+			}
+			if len(editor.calls) != 1 || editor.calls[0] != MethodPatchBuffer {
+				t.Errorf("editor calls = %v", editor.calls)
+			}
+		})
+	}
+}
+
+func TestServicePatchBufferHeadlessUnavailable(t *testing.T) {
+	sessions := session.NewRegistry()
+	sessions.Create("s1", "codex", "ws1", api.TaskRef{Provider: "beads", WorkspaceID: "ws1", ID: "t1"}, "/repo")
+	clients := client.NewRegistry()
+	svc := NewService(NewBinder(sessions, clients), clients)
+
+	if _, err := svc.PatchBuffer(ctx(t), "s1", api.EditorPatchBufferParams{URI: "file:///x", AnchorID: "a"}); !errors.Is(err, ErrEditorUnavailable) {
+		t.Errorf("headless PatchBuffer err = %v, want ErrEditorUnavailable", err)
 	}
 }

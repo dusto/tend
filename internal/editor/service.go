@@ -13,6 +13,7 @@ const (
 	MethodCurrentBuffer = "editor.current_buffer"
 	MethodReadBuffer    = "editor.read_buffer"
 	MethodWriteBuffer   = "editor.write_buffer"
+	MethodPatchBuffer   = "editor.patch_buffer"
 	MethodSelection     = "editor.selection"
 	MethodOpen          = "editor.open"
 	MethodDiff          = "editor.diff"
@@ -69,6 +70,19 @@ func (s *Service) WriteBuffer(ctx context.Context, sessionID api.SessionID, p ap
 	}
 	var res api.EditorWriteBufferResult
 	err = caller.Call(ctx, MethodWriteBuffer, p, &res)
+	return res, err
+}
+
+// PatchBuffer applies a region-scoped patch (anchor or explicit range edits)
+// to an open buffer through the bound editor. A stale anchor section hash or
+// changedtick comes back from the editor as an ErrConflict JSON-RPC error.
+func (s *Service) PatchBuffer(ctx context.Context, sessionID api.SessionID, p api.EditorPatchBufferParams) (api.EditorPatchBufferResult, error) {
+	caller, err := s.editorCaller(sessionID)
+	if err != nil {
+		return api.EditorPatchBufferResult{}, err
+	}
+	var res api.EditorPatchBufferResult
+	err = caller.Call(ctx, MethodPatchBuffer, p, &res)
 	return res, err
 }
 
