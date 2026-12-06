@@ -381,6 +381,20 @@ func (s *Service) Diff(_ context.Context, p api.FileDiffParams) (api.FileDiffRes
 	return res, nil
 }
 
+// RecordExternalSnapshot registers the before/after snapshot of a single-target
+// change set proposed outside the file tools (a gated collab section write), so
+// it is reviewable through file.diff like a file.patch proposal. It is recorded
+// as not applied; MarkExternalApplied records the apply.
+func (s *Service) RecordExternalSnapshot(id api.ChangeSetID, sessionID api.SessionID, uri, before, after, unified string) {
+	s.snapshots.record(id, sessionID, []changeSetFile{{uri: uri, before: before, after: after, diff: unified}})
+}
+
+// MarkExternalApplied records that an externally proposed change set (see
+// RecordExternalSnapshot) landed on uri. An unknown or evicted id is ignored.
+func (s *Service) MarkExternalApplied(id api.ChangeSetID, uri string) {
+	s.snapshots.setApplied(id, true, map[string]bool{uri: true})
+}
+
 // readCurrent returns the file's current state, preferring the editor's live
 // buffer when the file is open there and falling back to disk otherwise.
 func (s *Service) readCurrent(ctx context.Context, sessionID api.SessionID, uri, path string) (fileState, error) {

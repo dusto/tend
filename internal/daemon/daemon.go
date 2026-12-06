@@ -18,6 +18,7 @@ import (
 	"github.com/dusto/tend/internal/agent"
 	"github.com/dusto/tend/internal/approvals"
 	"github.com/dusto/tend/internal/client"
+	"github.com/dusto/tend/internal/collab"
 	"github.com/dusto/tend/internal/compaction"
 	"github.com/dusto/tend/internal/dispatch"
 	"github.com/dusto/tend/internal/editor"
@@ -73,10 +74,13 @@ type Server struct {
 	// binder owns editor-binding decisions across sessions; gate is the shared
 	// approval gate; files serves repo-file tools (editor-aware reads and gated
 	// mutations) over the editor reverse-RPC and the gate.
-	binder  *editor.Binder
-	gate    *approvals.Gate
-	files   *files.Service
-	lsp     *lsp.Service
+	binder *editor.Binder
+	gate   *approvals.Gate
+	files  *files.Service
+	lsp    *lsp.Service
+	// collab coordinates live multi-agent document editing (collab.*): section
+	// leases, staged proposals, and the doc:* event streams.
+	collab  *collab.Service
 	sessSvc *sessions.Service
 	tasks   *tasks.Service
 	memory  *memory.Service
@@ -169,6 +173,21 @@ func New(ln net.Listener, logPath string, opts ...Option) (*Server, error) {
 	s.lsp = lsp.NewService(s.sessions, editors, s.gate, lsp.Options{
 		ExtraReadableRoots: o.extraReadableRoots,
 		PromptCapable:      s.clients.HasPromptCapable,
+	})
+	// Collaborative documents: section writes land in the live buffer through the
+	// bound editor (editor.patch_buffer), staged as proposals or approval-gated per
+	// the document's apply mode, with changes published on each doc stream. A
+	// gated write's approval is bound to the writing session's turn (resolved
+	// lazily, like the permission router below: the agent service is built later)
+	// so agent.cancel/stop evicts it, and its snapshot is registered for file.diff.
+	s.collab = collab.NewService(s.sessions, editors, s.gate, s.store, collab.Options{
+		TurnContexts: acp.TurnContextFunc(func(id api.SessionID) (context.Context, bool) {
+			if s.agent == nil {
+				return nil, false
+			}
+			return s.agent.TurnContext(id)
+		}),
+		Snapshots: s.files,
 	})
 	s.sessSvc = sessions.NewService(s.sessions, s.binder, s.store)
 	// Task provider per workspace. The default factory is the in-memory fake (for
@@ -365,6 +384,9 @@ func (s *Server) newMux() (*dispatch.Mux, func(), error) {
 		return nil, nil, err
 	}
 	if err := lsp.Register(mux, s.lsp); err != nil {
+		return nil, nil, err
+	}
+	if err := collab.Register(mux, s.collab); err != nil {
 		return nil, nil, err
 	}
 	// session.* methods resolve the calling client through this connection's

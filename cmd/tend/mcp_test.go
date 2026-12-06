@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dusto/tend/api"
+	"github.com/dusto/tend/internal/collab"
 )
 
 // These paths fail before the daemon connection is used, so a nil conn is fine.
@@ -38,6 +39,20 @@ func TestDaemonCallerValidation(t *testing.T) {
 		{"edit missing new_text", &daemonCaller{session: "s1"}, "edit_buffer", `{"uri":"file:///a","edits":[{"start_line":0,"start_column":0,"end_line":0,"end_column":0}]}`, "edits[0]:"},
 		{"edit no session", &daemonCaller{session: ""}, "edit_buffer", `{"uri":"file:///a","edits":[{"start_line":0,"start_column":0,"end_line":0,"end_column":0,"new_text":"x"}]}`, "no session"},
 		{"edit bad json", &daemonCaller{session: "s1"}, "edit_buffer", `{bad`, "invalid arguments"},
+
+		{"outline missing uri", &daemonCaller{session: "s1"}, "doc_outline", `{}`, "uri is required"},
+		{"outline no session", &daemonCaller{}, "doc_outline", `{"uri":"file:///a"}`, "no session"},
+		{"outline bad json", &daemonCaller{session: "s1"}, "doc_outline", `{bad`, "invalid arguments"},
+		{"read section missing id", &daemonCaller{session: "s1"}, "doc_read_section", `{"uri":"file:///a"}`, "section_id is required"},
+		{"read section empty id", &daemonCaller{session: "s1"}, "doc_read_section", `{"uri":"file:///a","section_id":""}`, "section_id is required"},
+		{"read section no session", &daemonCaller{}, "doc_read_section", `{"uri":"file:///a","section_id":"s"}`, "no session"},
+		{"write section missing new_text", &daemonCaller{session: "s1"}, "doc_write_section", `{"uri":"file:///a","section_id":"s","base_section_hash":"h"}`, "new_text is required"},
+		{"write section missing base", &daemonCaller{session: "s1"}, "doc_write_section", `{"uri":"file:///a","section_id":"s","new_text":"x"}`, "base_section_hash is required"},
+		{"write section no session", &daemonCaller{}, "doc_write_section", `{"uri":"file:///a","section_id":"s","new_text":"","base_section_hash":"h"}`, "no session"},
+		{"comment missing body", &daemonCaller{session: "s1"}, "doc_post_comment", `{"uri":"file:///a","section_id":"s"}`, "body is required"},
+		{"comment no session", &daemonCaller{}, "doc_post_comment", `{"uri":"file:///a","section_id":"s","body":"b"}`, "no session"},
+		{"status missing state", &daemonCaller{session: "s1"}, "doc_set_status", `{"uri":"file:///a","section_id":"s"}`, "state is required"},
+		{"status no session", &daemonCaller{}, "doc_set_status", `{"uri":"file:///a","section_id":"s","state":"working"}`, "no session"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -115,6 +130,126 @@ func TestMutationSummary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := mutationSummary(tc.res); got != tc.want {
 				t.Errorf("mutationSummary = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The bridge needs the contract that introduced collab.* (the doc_* tools).
+func TestMinMCPBridgeCoversCollab(t *testing.T) {
+	if minMCPBridge != "0.31.0" {
+		t.Errorf("minMCPBridge = %s, want 0.31.0", minMCPBridge)
+	}
+	if err := api.CurrentVersions().Satisfies(api.Versions{PluginToDaemon: minMCPBridge}); err != nil {
+		t.Errorf("this build does not satisfy its own bridge minimum: %v", err)
+	}
+}
+
+const sectionDoc = "# Title\nintro\n## Auth\nold auth\nmore\n## Next\nnext\n"
+
+func docState(anchors ...api.CollabAnchor) api.CollabDocState {
+	return api.CollabDocState{URI: "file:///a.md", ApplyMode: api.CollabApplyStaged, Anchors: anchors}
+}
+
+func TestExtractSectionUsesDaemonRange(t *testing.T) {
+	st := docState(api.CollabAnchor{ID: "sec-auth", Heading: "Auth", StartLine: 3, EndLine: 5,
+		SectionHash: collab.SectionHash([]string{"old auth", "more"})})
+	got, err := extractSection(st, sectionDoc, "sec-auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Content != "old auth\nmore" || got.StartLine != 3 || got.EndLine != 5 ||
+		got.SectionHash != collab.SectionHash([]string{"old auth", "more"}) {
+		t.Errorf("section = %+v", got)
+	}
+	if len(got.Outline) != 1 || got.Outline[0].SectionID != "sec-auth" {
+		t.Errorf("outline = %+v", got.Outline)
+	}
+}
+
+// When the buffer moved since the daemon's last anchor sync (stale range), the
+// section is re-located by id so the content and hash describe the live buffer.
+func TestExtractSectionRelocatesStaleRange(t *testing.T) {
+	live := "# Title\nintro\nadded line\n## Auth\nold auth\nmore\n## Next\nnext\n"
+	st := docState(api.CollabAnchor{ID: "sec-auth", StartLine: 3, EndLine: 5,
+		SectionHash: collab.SectionHash([]string{"old auth", "more"})})
+	got, err := extractSection(st, live, "sec-auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Content != "old auth\nmore" || got.StartLine != 4 || got.EndLine != 6 {
+		t.Errorf("section = %+v", got)
+	}
+}
+
+func TestExtractSectionErrors(t *testing.T) {
+	if _, err := extractSection(docState(), sectionDoc, "nope"); err == nil || !strings.Contains(err.Error(), "unknown section") {
+		t.Errorf("unknown err = %v", err)
+	}
+	st := docState(api.CollabAnchor{ID: "gone", StartLine: 50, EndLine: 60, SectionHash: "x"})
+	if _, err := extractSection(st, sectionDoc, "gone"); err == nil || !strings.Contains(err.Error(), "no longer") {
+		t.Errorf("gone err = %v", err)
+	}
+	// Cached offsets still fit in the buffer, but the section was renamed/removed
+	// and the cached hash no longer matches — must fail as stale, not return unrelated text.
+	renamed := "# Title\nintro\n## Renamed\nunrelated\n"
+	stStale := docState(api.CollabAnchor{ID: "sec-auth", StartLine: 2, EndLine: 4, SectionHash: "oldhash"})
+	if _, err := extractSection(stStale, renamed, "sec-auth"); err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Errorf("stale-in-bounds err = %v, want stale error", err)
+	}
+}
+
+func TestExtractSectionIncludesAppendedLines(t *testing.T) {
+	// User appended a line to ## Auth after the last anchor sync; the cached
+	// slice [3,5) still hashes identically to the old body, but live bounds [3,6)
+	// must be returned so the agent sees the full section and matching hash.
+	live := "# Title\nintro\n## Auth\nold auth\nmore\nappended line\n## Next\nnext\n"
+	st := docState(api.CollabAnchor{
+		ID: "sec-auth", StartLine: 3, EndLine: 5,
+		SectionHash: collab.SectionHash([]string{"old auth", "more"}),
+	})
+	got, err := extractSection(st, live, "sec-auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBody := "old auth\nmore\nappended line"
+	if got.Content != wantBody || got.StartLine != 3 || got.EndLine != 6 ||
+		got.SectionHash != collab.SectionHash([]string{"old auth", "more", "appended line"}) {
+		t.Errorf("section = %+v", got)
+	}
+}
+
+func TestOutlineOfListsPendingOnly(t *testing.T) {
+	st := docState(api.CollabAnchor{ID: "a", OwnerSessionID: "s1", State: api.CollabStateWorking})
+	st.Proposals = []api.CollabProposal{
+		{ProposalID: "p1", SectionID: "a", Status: api.ProposalStatusPending},
+		{ProposalID: "p2", SectionID: "a", Status: api.ProposalStatusAccepted},
+	}
+	out := outlineOf(st)
+	if len(out.Sections) != 1 || out.Sections[0].Owner != "s1" || out.Sections[0].State != api.CollabStateWorking {
+		t.Errorf("sections = %+v", out.Sections)
+	}
+	if len(out.PendingProposals) != 1 || out.PendingProposals[0].ProposalID != "p1" {
+		t.Errorf("pending = %+v", out.PendingProposals)
+	}
+}
+
+func TestWriteSectionSummary(t *testing.T) {
+	tests := []struct {
+		name string
+		res  api.CollabWriteSectionResult
+		want string
+	}{
+		{"applied", api.CollabWriteSectionResult{Applied: true, SectionHash: "h"}, "applied to the live buffer (new section_hash h)"},
+		{"staged", api.CollabWriteSectionResult{Staged: true, ProposalID: "p1"}, "staged as proposal p1 for the user to accept or reject"},
+		{"staged fallback", api.CollabWriteSectionResult{Staged: true, ProposalID: "p1", Reason: "conflict"}, "staged as proposal p1 for the user to accept or reject (conflict)"},
+		{"refused", api.CollabWriteSectionResult{Reason: "leased"}, "not written: leased"},
+		{"bare", api.CollabWriteSectionResult{}, "not written"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := writeSectionSummary(tc.res); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
 	}

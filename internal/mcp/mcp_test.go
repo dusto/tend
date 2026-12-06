@@ -77,6 +77,30 @@ func TestToolsList(t *testing.T) {
 	}
 }
 
+// AllTools advertises the editor tools plus the section-scoped doc tools, each
+// with a schema; EditorTools stays the editor-only set.
+func TestAllToolsIncludesDocTools(t *testing.T) {
+	names := map[string]bool{}
+	for _, tool := range AllTools() {
+		if names[tool.Name] {
+			t.Errorf("duplicate tool %s", tool.Name)
+		}
+		names[tool.Name] = true
+		if len(tool.InputSchema) == 0 || tool.Description == "" {
+			t.Errorf("tool %s missing schema or description", tool.Name)
+		}
+	}
+	for _, want := range []string{"read_buffer", "open_buffer", "write_buffer", "edit_buffer",
+		"doc_outline", "doc_read_section", "doc_write_section", "doc_post_comment", "doc_set_status"} {
+		if !names[want] {
+			t.Errorf("AllTools missing %s", want)
+		}
+	}
+	if got := len(EditorTools()); got != 4 {
+		t.Errorf("EditorTools() = %d tools, want the 4 editor tools", got)
+	}
+}
+
 func TestToolsCallNoCallerIsError(t *testing.T) {
 	// The default server (run) has no caller wired: tools/call is a
 	// tool-execution error, not a protocol error.

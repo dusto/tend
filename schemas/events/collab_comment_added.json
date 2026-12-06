@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "CollabComment": {
+      "properties": {
+        "comment_id": {
+          "type": "string"
+        },
+        "uri": {
+          "type": "string"
+        },
+        "section_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "comment_id",
+        "uri",
+        "section_id",
+        "body"
+      ]
+    }
+  },
+  "properties": {
+    "uri": {
+      "type": "string"
+    },
+    "comment": {
+      "$ref": "#/$defs/CollabComment"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "uri",
+    "comment"
+  ]
+}

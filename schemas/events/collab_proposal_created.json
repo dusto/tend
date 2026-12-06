@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "CollabProposal": {
+      "properties": {
+        "proposal_id": {
+          "type": "string"
+        },
+        "uri": {
+          "type": "string"
+        },
+        "section_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "base_section_hash": {
+          "type": "string"
+        },
+        "new_text": {
+          "type": "string"
+        },
+        "diff": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "feedback": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "proposal_id",
+        "uri",
+        "section_id",
+        "session_id",
+        "new_text",
+        "status"
+      ]
+    }
+  },
+  "properties": {
+    "uri": {
+      "type": "string"
+    },
+    "proposal": {
+      "$ref": "#/$defs/CollabProposal"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "uri",
+    "proposal"
+  ]
+}

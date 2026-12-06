@@ -176,3 +176,29 @@ func TestPreflightAbortedSetNotRecorded(t *testing.T) {
 		t.Errorf("err = %v, want ErrUnknownChangeSet for an aborted set", err)
 	}
 }
+
+// A change set proposed outside the file tools (a gated collab write) is
+// reviewable through file.diff once registered, and reports its apply.
+func TestExternalSnapshotDiffable(t *testing.T) {
+	ed := &fakeEditor{err: editor.ErrEditorUnavailable}
+	svc, _, _ := newMutator(t, ed, &fakeApprover{}, "x\n")
+
+	svc.RecordExternalSnapshot("collab-1", "s1", "file:///w/a.md", "a\n", "b\n", "-a\n+b\n")
+	res, err := svc.Diff(context.Background(), api.FileDiffParams{ChangeSetID: "collab-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SessionID != "s1" || res.Applied || len(res.Files) != 1 {
+		t.Fatalf("diff = %+v", res)
+	}
+	if f := res.Files[0]; f.URI != "file:///w/a.md" || f.Before != "a\n" || f.After != "b\n" || f.Diff != "-a\n+b\n" || f.Applied {
+		t.Errorf("file = %+v", f)
+	}
+
+	svc.MarkExternalApplied("collab-1", "file:///w/a.md")
+	svc.MarkExternalApplied("unknown", "file:///w/a.md") // ignored
+	res, _ = svc.Diff(context.Background(), api.FileDiffParams{ChangeSetID: "collab-1"})
+	if !res.Applied || !res.Files[0].Applied {
+		t.Errorf("after apply = %+v", res)
+	}
+}

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "session_id": {
+      "type": "string"
+    },
+    "uri": {
+      "type": "string"
+    },
+    "section_id": {
+      "type": "string"
+    },
+    "new_text": {
+      "type": "string"
+    },
+    "base_section_hash": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "session_id",
+    "uri",
+    "section_id",
+    "new_text"
+  ]
+}

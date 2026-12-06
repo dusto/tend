@@ -14,6 +14,7 @@ const (
 	ScopeWorkspace EventScope = "workspace" // repo-wide, shared by all worktrees
 	ScopeWorktree  EventScope = "worktree"
 	ScopePane      EventScope = "pane"
+	ScopeDoc       EventScope = "doc" // one collaborative document (see DocStream)
 )
 
 // EventKind distinguishes a raw event from a compaction summary record. The two
@@ -111,6 +112,11 @@ var EventDefs = []EventDef{
 	{Type: "pane_exited", Scope: ScopePane, Payload: PaneExited{}, Summary: "A pane's process exited."},
 	{Type: "memory_written", Scope: ScopeWorkspace, Payload: MemoryWritten{}, Summary: "A memory entry was created or updated (memory.write). Repo-wide: delivered on the workspace stream."},
 	{Type: "memory_searched", Scope: ScopeWorkspace, Payload: MemorySearched{}, Summary: "A workspace's memories were searched (memory.search), so a supervisor can see what an agent recalled. Repo-wide: delivered on the workspace stream."},
+	{Type: "collab_agent_status", Scope: ScopeDoc, Payload: CollabAgentStatusEvent{}, Summary: "An agent's work state on a collaborative document section changed (queued/working/staged/needs_input/done/error), with its soft lease owner. Delivered on the document's doc stream."},
+	{Type: "collab_proposal_created", Scope: ScopeDoc, Payload: CollabProposalEvent{}, Summary: "An agent's section rewrite was staged as a pending proposal (staged mode, or a direct write that fell back on conflict); carries the full proposal including its diff. Delivered on the doc stream."},
+	{Type: "collab_proposal_resolved", Scope: ScopeDoc, Payload: CollabProposalResolvedEvent{}, Summary: "A pending proposal was accepted (and applied) or rejected (with optional feedback). Delivered on the doc stream."},
+	{Type: "collab_section_applied", Scope: ScopeDoc, Payload: CollabSectionAppliedEvent{}, Summary: "New section text landed in the live buffer (a direct/gated write or an accepted proposal); carries the section's new hash. Delivered on the doc stream."},
+	{Type: "collab_comment_added", Scope: ScopeDoc, Payload: CollabCommentEvent{}, Summary: "An agent posted a review comment on a document section. Delivered on the doc stream."},
 	{Type: "summary", Scope: ScopeSession, Payload: ContextSummary{}, Summary: "A compaction record standing in for a range [from_seq,to_seq] of raw session turns: the condensed text a client renders in place of the collapsed turns. It is a kind=summary record (Event.summary carries the range), served on replay as a range replacement rather than appended live."},
 }
 
