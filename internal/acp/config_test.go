@@ -8,6 +8,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/dusto/tend/api"
 	"github.com/dusto/tend/internal/summarize"
 )
 
@@ -374,5 +375,85 @@ func TestProviderCommand(t *testing.T) {
 	}
 	if inherit.Env != nil {
 		t.Errorf("inherit Env = %v, want nil (inherit ambient)", inherit.Env)
+	}
+}
+
+// TestDefaultsIncludeAgy pins the built-in Antigravity provider: agy speaks ACP
+// through its acp subcommand and, like the other defaults, runs one turn per
+// process unless a user opts into concurrent_turns.
+func TestDefaultsIncludeAgy(t *testing.T) {
+	want := Provider{ID: "agy", Command: "agy", Args: []string{"acp"}, CwdMode: CwdWorkspace, Enabled: true}
+	tests := []struct {
+		name      string
+		providers []Provider
+	}{
+		{name: "DefaultProviders", providers: DefaultProviders()},
+		{name: "DefaultConfig", providers: DefaultConfig().ACP.Providers},
+		{name: "DefaultConfig enabled", providers: DefaultConfig().EnabledProviders()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			i := slices.IndexFunc(tt.providers, func(p Provider) bool { return p.ID == "agy" })
+			if i < 0 {
+				t.Fatal("agy provider not present")
+			}
+			if got := tt.providers[i]; !reflect.DeepEqual(got, want) {
+				t.Errorf("agy = %+v, want %+v", got, want)
+			}
+		})
+	}
+	if DefaultConfig().ConcurrentTurnsFor("agy") {
+		t.Error("default agy should not take concurrent turns")
+	}
+}
+
+// TestParseConcurrentTurns covers the concurrent_turns provider flag: it
+// defaults to false, decodes when set, and ConcurrentTurnsFor reports it (false
+// for unknown providers and a nil config).
+func TestParseConcurrentTurns(t *testing.T) {
+	cfg, err := Parse([]byte(`
+[[acp.providers]]
+id = "agy"
+command = "agy"
+args = ["acp", "--process-per-session"]
+concurrent_turns = true
+
+[[acp.providers]]
+id = "claude"
+command = "claude-agent-acp"
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	tests := []struct {
+		cfg  *Config
+		id   string
+		want bool
+	}{
+		{cfg: cfg, id: "agy", want: true},
+		{cfg: cfg, id: "claude", want: false},
+		{cfg: cfg, id: "missing", want: false},
+		{cfg: nil, id: "agy", want: false},
+	}
+	for _, tt := range tests {
+		if got := tt.cfg.ConcurrentTurnsFor(api.ProviderID(tt.id)); got != tt.want {
+			t.Errorf("ConcurrentTurnsFor(%q) nilcfg=%v = %v, want %v", tt.id, tt.cfg == nil, got, tt.want)
+		}
+	}
+}
+
+// TestConfigExampleParses keeps the shipped config.example.toml valid and pins
+// its documented agy entry.
+func TestConfigExampleParses(t *testing.T) {
+	cfg, err := ParseFile("../../config.example.toml")
+	if err != nil {
+		t.Fatalf("config.example.toml: %v", err)
+	}
+	agy, ok := cfg.Provider("agy")
+	if !ok {
+		t.Fatal("config.example.toml has no agy provider")
+	}
+	if agy.Command != "agy" || !slices.Equal(agy.Args, []string{"acp"}) || agy.ConcurrentTurns {
+		t.Errorf("example agy = %+v", agy)
 	}
 }

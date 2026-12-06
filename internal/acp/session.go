@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/dusto/tend/api"
@@ -21,6 +22,10 @@ const (
 
 // ErrNoSession is returned when a prompt names an unknown session.
 var ErrNoSession = errors.New("acp: unknown session")
+
+// ErrDuplicateSession is returned by Open when the provider hands back a
+// session id that already names a live session. The live session is kept.
+var ErrDuplicateSession = errors.New("acp: duplicate session id")
 
 // NewSessionParams is the session/new request. mcpServers is a required field
 // of the ACP contract (an empty list is valid, but the key must be present);
@@ -181,9 +186,12 @@ type Session struct {
 }
 
 // Manager creates task-scoped ACP sessions on pooled processes and routes
-// prompts to the process each session lives on. A process may host many
-// sessions; turns on a process are serialized through the pool, so only one is
-// in flight at a time. A Manager is safe for concurrent use.
+// prompts to the process each session lives on. New sessions are spread across
+// processes (see Pool.AcquireForNewSession) so their turns run in parallel. A
+// process may still host many sessions (at the pool's Max, or for a provider
+// with concurrent turns); turns on a process are serialized through the pool
+// unless the provider takes concurrent turns. A Manager is safe for concurrent
+// use.
 type Manager struct {
 	pool *Pool
 
@@ -210,18 +218,24 @@ func (m *Manager) PID(id api.SessionID) (int, bool) {
 	return pid, pid != 0
 }
 
-// Open creates a session on a process for key: it takes a process from the pool
-// (reusing an idle one or spawning), runs session/new on it, pins the session to
-// that process, and registers it so the process is not evicted while it hosts
-// sessions.
+// Open creates a session on a process for key: the pool places it (reusing an
+// unoccupied process, spawning one so the session gets its own, or sharing the
+// least-loaded one), runs session/new on it, pins the session to that process,
+// and registers it so the process is not evicted while it hosts sessions.
 func (m *Manager) Open(ctx context.Context, key Key, params NewSessionParams) (*Session, error) {
-	lease, err := m.pool.Acquire(ctx, key, "")
+	// The placement credits the process with this session up front, so it is
+	// never evicted mid-open; every failure below must undo that credit.
+	lease, err := m.pool.AcquireForNewSession(ctx, key)
 	if err != nil {
 		return nil, err
 	}
+	abandon := func() {
+		m.pool.RemoveSession(key, lease.Process())
+		lease.Release()
+	}
 	client, ok := lease.Process().(*Client)
 	if !ok {
-		lease.Release()
+		abandon()
 		return nil, errors.New("acp: pooled process is not an *acp.Client")
 	}
 
@@ -232,12 +246,9 @@ func (m *Manager) Open(ctx context.Context, key Key, params NewSessionParams) (*
 	}
 	var res NewSessionResult
 	if err := client.Call(ctx, MethodNewSession, params, &res); err != nil {
-		lease.Release()
+		abandon()
 		return nil, err
 	}
-	// Mark the process as session-hosting before releasing the turn so eviction
-	// cannot reap it in the gap.
-	m.pool.AddSession(key, client)
 	lease.Release()
 
 	s := &Session{ID: api.SessionID(res.SessionID), key: key, client: client}
@@ -255,6 +266,13 @@ func (m *Manager) Open(ctx context.Context, key Key, params NewSessionParams) (*
 		applySessionConfigOption(s, opt)
 	}
 	m.mu.Lock()
+	if _, exists := m.sessions[s.ID]; exists {
+		m.mu.Unlock()
+		// Never clobber a live session: it would orphan that session's
+		// process credit and reroute its turns. Undo this placement's credit.
+		m.pool.RemoveSession(key, client)
+		return nil, fmt.Errorf("%w: %s", ErrDuplicateSession, s.ID)
+	}
 	m.sessions[s.ID] = s
 	m.mu.Unlock()
 	return s, nil

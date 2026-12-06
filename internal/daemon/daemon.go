@@ -210,7 +210,13 @@ func New(ln net.Listener, logPath string, opts ...Option) (*Server, error) {
 	handler := acp.NewPermissionRouter(norm, s.gate, s.sessions,
 		acp.TurnContextFunc(func(id api.SessionID) (context.Context, bool) { return s.agent.TurnContext(id) }),
 		s.store)
-	s.pool = acp.NewPool(spawnProvider(o.acp, handler), s.store, acp.Options{Max: maxProcsPerProvider})
+	// Providers configured with concurrent_turns share processes across sessions
+	// and overlap their turns; the rest get a process per session (up to Max) so
+	// their turns run in parallel. A nil config has no concurrent providers.
+	s.pool = acp.NewPool(spawnProvider(o.acp, handler), s.store, acp.Options{
+		Max:             maxProcsPerProvider,
+		ConcurrentTurns: o.acp.ConcurrentTurnsFor,
+	})
 	s.acpMgr = acp.NewManager(s.pool)
 	s.agent = agent.NewService(s.sessions, s.acpMgr, norm)
 	s.provider = provider.NewService(o.acp, s.pool)
@@ -267,9 +273,6 @@ func (s *Server) setSessionResource(id api.SessionID, u *api.SessionResourceUsag
 	}
 }
 
-// spawnProvider returns the pool's SpawnFunc: it launches the configured provider
-// for a key and runs the ACP initialize handshake, installing h as the inbound
-// handler so the agent's session/update notifications are normalized to events.
 // buildSummarizer constructs the memory-context summarizer from config. The ACP
 // completer is not yet wired (tend-w1h.12), so an acp backend degrades to the
 // deterministic fallback with a warning rather than failing startup; none/local
@@ -287,6 +290,9 @@ func buildSummarizer(cfg *acp.Config) summarize.Summarizer {
 	return sum
 }
 
+// spawnProvider returns the pool's SpawnFunc: it launches the configured provider
+// for a key and runs the ACP initialize handshake, installing h as the inbound
+// handler so the agent's session/update notifications are normalized to events.
 func spawnProvider(cfg *acp.Config, h rpc.Handler) acp.SpawnFunc {
 	return func(ctx context.Context, key acp.Key) (acp.Process, error) {
 		prov, ok := cfg.Provider(string(key.Provider))
@@ -301,16 +307,22 @@ func spawnProvider(cfg *acp.Config, h rpc.Handler) acp.SpawnFunc {
 			root = string(key.Workspace)
 		}
 		cmd := prov.LaunchCommand(root)
-		params := acp.InitializeParams{
-			ProtocolVersion:    acp.ProtocolVersion,
-			ClientCapabilities: acp.ClientCapabilities{FS: acp.FSCapabilities{ReadTextFile: true, WriteTextFile: true}},
-		}
-		cl, _, err := acp.SpawnAndInitialize(ctx, cmd, params, h)
+		cl, _, err := acp.SpawnAndInitialize(ctx, cmd, initializeParams(), h)
 		if err != nil {
 			return nil, err
 		}
 		return cl, nil
 	}
+}
+
+// initializeParams is the ACP initialize request tendd sends every provider. It
+// advertises no client capabilities: tendd does not serve the client fs/*
+// methods (fs/read_text_file, fs/write_text_file answer MethodNotFound), so
+// claiming them would invite agents to call methods that fail. Editor access is
+// offered uniformly through the session-scoped tend mcp bridge instead (ADR
+// 0004), which every MCP-capable agent uses regardless of client fs support.
+func initializeParams() acp.InitializeParams {
+	return acp.InitializeParams{ProtocolVersion: acp.ProtocolVersion}
 }
 
 // newMux builds a fresh plugin->daemon Mux for one connection: it registers the

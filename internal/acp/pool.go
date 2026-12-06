@@ -1,9 +1,11 @@
 package acp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -69,19 +71,31 @@ type Options struct {
 	// Now returns the current time; nil uses time.Now. Tests inject this to
 	// drive idle eviction deterministically.
 	Now func() time.Time
+	// ConcurrentTurns reports whether a provider's processes accept several
+	// in-flight session/prompt turns at once (one per session). When it returns
+	// false (or is nil) a process runs one turn at a time, so the pool spreads
+	// new sessions across processes up to Max to let their turns run in
+	// parallel. When true, sessions are packed onto existing processes and
+	// their turns overlap on the shared process.
+	ConcurrentTurns func(api.ProviderID) bool
 }
 
 // Pool keeps long-lived ACP processes per {workspace, provider} and schedules
-// in-flight turns onto them. Busy means a process is serving a turn; a turn
-// holds a Lease. Acquire reuses an idle process, spawns another up to Max, or
-// blocks until one frees. A crashed process is removed, its in-flight turn is
-// failed, and stop/error events are emitted. A Pool is safe for concurrent use.
+// in-flight turns onto them. A turn holds a Lease; a process with no leases is
+// idle. Acquire reuses an idle process, spawns another up to Max, or blocks
+// until one frees. AcquireForNewSession places a new session, spreading
+// sessions across processes so their turns can run in parallel. By default a
+// process serves one turn at a time; a provider configured for concurrent
+// turns (Options.ConcurrentTurns) lets several overlap on one process. A
+// crashed process is removed, every in-flight turn on it is failed, and
+// stop/error events are emitted. A Pool is safe for concurrent use.
 type Pool struct {
-	spawn SpawnFunc
-	emit  Emitter
-	max   int
-	ttl   time.Duration
-	now   func() time.Time
+	spawn      SpawnFunc
+	emit       Emitter
+	max        int
+	ttl        time.Duration
+	now        func() time.Time
+	concurrent func(api.ProviderID) bool
 
 	mu     sync.Mutex
 	pools  map[Key]*keyPool
@@ -103,14 +117,47 @@ func (kp *keyPool) broadcast() {
 
 type procEntry struct {
 	proc      Process
-	busy      bool
+	inflight  int // leased turns; 0 means idle. >0 blocks eviction
 	removed   bool
 	retiring  bool // intentionally closed (evict/Close): no crash events
 	idleSince time.Time
-	sessionID api.SessionID // the current turn's session, for crash attribution
-	sessions  int           // sessions hosted on this process; >0 blocks eviction
-	dead      chan struct{} // closed when the process leaves the pool
+	// inflightSessions counts in-flight turns per session, for crash
+	// attribution: every session with a turn on a crashed process gets
+	// agent_error. Turns acquired without a session ("") are not tracked.
+	inflightSessions map[api.SessionID]int
+	sessions         int           // sessions hosted on this process; >0 blocks eviction
+	dead             chan struct{} // closed when the process leaves the pool
 }
+
+// begin records one more in-flight turn on e for sessionID.
+func (e *procEntry) begin(sessionID api.SessionID) {
+	e.inflight++
+	if sessionID == "" {
+		return
+	}
+	if e.inflightSessions == nil {
+		e.inflightSessions = make(map[api.SessionID]int)
+	}
+	e.inflightSessions[sessionID]++
+}
+
+// end drops one in-flight turn for sessionID from e.
+func (e *procEntry) end(sessionID api.SessionID) {
+	if e.inflight > 0 {
+		e.inflight--
+	}
+	if sessionID == "" {
+		return
+	}
+	if n := e.inflightSessions[sessionID]; n > 1 {
+		e.inflightSessions[sessionID] = n - 1
+	} else {
+		delete(e.inflightSessions, sessionID)
+	}
+}
+
+// live reports whether e is a running process that may take new work.
+func (e *procEntry) live() bool { return !e.removed && !e.retiring && e.proc != nil }
 
 // NewPool returns a Pool that creates processes with spawn and emits crash
 // events through emit (which may be nil to skip emission). It starts an idle
@@ -124,14 +171,19 @@ func NewPool(spawn SpawnFunc, emit Emitter, opts Options) *Pool {
 	if max < 1 {
 		max = 1
 	}
+	concurrent := opts.ConcurrentTurns
+	if concurrent == nil {
+		concurrent = func(api.ProviderID) bool { return false }
+	}
 	p := &Pool{
-		spawn:    spawn,
-		emit:     emit,
-		max:      max,
-		ttl:      opts.IdleTTL,
-		now:      now,
-		pools:    make(map[Key]*keyPool),
-		janitorD: make(chan struct{}),
+		spawn:      spawn,
+		emit:       emit,
+		max:        max,
+		ttl:        opts.IdleTTL,
+		now:        now,
+		concurrent: concurrent,
+		pools:      make(map[Key]*keyPool),
+		janitorD:   make(chan struct{}),
 	}
 	if p.ttl > 0 {
 		go p.janitor()
@@ -139,14 +191,15 @@ func NewPool(spawn SpawnFunc, emit Emitter, opts Options) *Pool {
 	return p
 }
 
-// Lease is a held, busy process for one in-flight turn. Release frees it back to
-// the pool; Done closes if the process leaves the pool (e.g. a crash) before the
-// turn finishes.
+// Lease is a held process for one in-flight turn. Release frees the turn back
+// to the pool; Done closes if the process leaves the pool (e.g. a crash) before
+// the turn finishes.
 type Lease struct {
-	pool *Pool
-	key  Key
-	e    *procEntry
-	once sync.Once
+	pool      *Pool
+	key       Key
+	e         *procEntry
+	sessionID api.SessionID
+	once      sync.Once
 }
 
 // Process returns the leased process.
@@ -156,7 +209,7 @@ func (l *Lease) Process() Process { return l.e.proc }
 func (l *Lease) Done() <-chan struct{} { return l.e.dead }
 
 // Release returns the process to the pool. It is idempotent.
-func (l *Lease) Release() { l.once.Do(func() { l.pool.release(l.key, l.e) }) }
+func (l *Lease) Release() { l.once.Do(func() { l.pool.release(l.key, l.e, l.sessionID) }) }
 
 // Acquire obtains a process for a turn on behalf of sessionID, reusing an idle
 // process for key, spawning another up to Max, or blocking until one frees or
@@ -171,41 +224,13 @@ func (p *Pool) Acquire(ctx context.Context, key Key, sessionID api.SessionID) (*
 		kp := p.keyPoolLocked(key)
 
 		if e := idleEntry(kp); e != nil {
-			e.busy = true
-			e.sessionID = sessionID
-			lease := &Lease{pool: p, key: key, e: e}
+			lease := p.leaseLocked(key, e, sessionID)
 			p.mu.Unlock()
 			return lease, nil
 		}
 
 		if len(kp.procs) < p.max {
-			e := &procEntry{busy: true, sessionID: sessionID, dead: make(chan struct{})}
-			kp.procs = append(kp.procs, e) // reserve the slot before spawning
-			p.mu.Unlock()
-
-			proc, err := p.spawn(ctx, key)
-			p.mu.Lock()
-			if err != nil {
-				p.removeLocked(kp, e)
-				kp.broadcast()
-				p.mu.Unlock()
-				return nil, err
-			}
-			if p.closed {
-				// Close ran during the spawn and could not see this process
-				// (e.proc was still nil), so terminate it here rather than hand
-				// out a lease from a closed pool.
-				p.removeLocked(kp, e)
-				p.mu.Unlock()
-				_ = proc.Close()
-				return nil, ErrPoolClosed
-			}
-			e.proc = proc
-			p.watch(key, e)
-			lease := &Lease{pool: p, key: key, e: e}
-			p.mu.Unlock()
-			p.emitStarted(key) // a process joined the pool, mirror of provider_stopped
-			return lease, nil
+			return p.spawnLocked(ctx, key, kp, sessionID, 0)
 		}
 
 		// At capacity with all processes busy: wait for a state change.
@@ -219,11 +244,121 @@ func (p *Pool) Acquire(ctx context.Context, key Key, sessionID api.SessionID) (*
 	}
 }
 
-// AcquireOn obtains a turn on a specific process: it waits until proc has no
-// in-flight turn, marks it busy, and returns a Lease. It is how a pinned session
-// runs a turn on its own process while still serializing turns through the pool
-// (so eviction never reaps a process mid-turn). It returns ErrProcessGone if
-// proc has left the pool.
+// AcquireForNewSession picks the process a new session should live on and
+// returns a Lease for the turn that creates it (session/new). The placement
+// spreads sessions so their turns can run in parallel:
+//
+//  1. An idle process hosting no sessions (e.g. one pre-warmed by Start) is
+//     reused rather than spawning a duplicate.
+//  2. Otherwise, when the pool is below Max, no session-less process is still
+//     spawning (one would be reused by step 1 once live), and the provider does
+//     not take concurrent turns, a new process is spawned so the session gets
+//     one to itself. This includes the case where a process hosts no sessions
+//     but is busy (e.g. its last session stopped mid-request), so placement
+//     never stalls behind it below Max. A concurrent-turns provider spawns only
+//     when it has no process at all.
+//  3. Otherwise (at Max, or the provider takes concurrent turns) an existing
+//     process is shared. With concurrent turns the least-loaded live process
+//     (fewest hosted sessions, idle preferred) is taken immediately. Without
+//     them the idle process hosting the fewest sessions is used, so a placement
+//     never stalls behind a busy process while another sits idle; when every
+//     process is busy it waits for one to free.
+//
+// The chosen process is credited with the new session up front (as AddSession
+// would), so concurrent placements see it as occupied and eviction cannot reap
+// it before session/new returns. A caller whose session/new fails must undo the
+// credit with RemoveSession before releasing the lease.
+func (p *Pool) AcquireForNewSession(ctx context.Context, key Key) (*Lease, error) {
+	concurrent := p.concurrent(key.Provider)
+	for {
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return nil, ErrPoolClosed
+		}
+		kp := p.keyPoolLocked(key)
+
+		if e := emptyIdleEntry(kp); e != nil {
+			e.sessions++
+			lease := p.leaseLocked(key, e, "")
+			p.mu.Unlock()
+			return lease, nil
+		}
+
+		if len(kp.procs) < p.max && !hasPendingEmptySpawn(kp) && (!concurrent || activeCount(kp) == 0) {
+			return p.spawnLocked(ctx, key, kp, "", 1)
+		}
+
+		if e := sharedEntry(kp, concurrent); e != nil {
+			e.sessions++
+			lease := p.leaseLocked(key, e, "")
+			p.mu.Unlock()
+			return lease, nil
+		}
+
+		// Every process is mid-turn (or a spawn is pending): wait for a state
+		// change and re-evaluate the placement.
+		wait := kp.notify
+		p.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-wait:
+		}
+	}
+}
+
+// leaseLocked starts a turn on e for sessionID and returns its Lease. p.mu must
+// be held.
+func (p *Pool) leaseLocked(key Key, e *procEntry, sessionID api.SessionID) *Lease {
+	e.begin(sessionID)
+	return &Lease{pool: p, key: key, e: e, sessionID: sessionID}
+}
+
+// spawnLocked reserves a slot in kp for a new process that starts with one
+// in-flight turn for sessionID and hosts sessions already-reserved sessions,
+// spawns the process outside the lock, and returns the turn's Lease. It is
+// called with p.mu held and returns with it released.
+func (p *Pool) spawnLocked(ctx context.Context, key Key, kp *keyPool, sessionID api.SessionID, sessions int) (*Lease, error) {
+	e := &procEntry{sessions: sessions, dead: make(chan struct{})}
+	e.begin(sessionID)
+	kp.procs = append(kp.procs, e) // reserve the slot before spawning
+	p.mu.Unlock()
+
+	proc, err := p.spawn(ctx, key)
+	p.mu.Lock()
+	if err != nil {
+		p.removeLocked(kp, e)
+		kp.broadcast()
+		p.mu.Unlock()
+		return nil, err
+	}
+	if p.closed {
+		// Close ran during the spawn and could not see this process (e.proc was
+		// still nil), so terminate it here rather than hand out a lease from a
+		// closed pool.
+		p.removeLocked(kp, e)
+		p.mu.Unlock()
+		_ = proc.Close()
+		return nil, ErrPoolClosed
+	}
+	e.proc = proc
+	p.watch(key, e)
+	lease := &Lease{pool: p, key: key, e: e, sessionID: sessionID}
+	kp.broadcast() // a live process joined; placements waiting on it re-evaluate
+	p.mu.Unlock()
+	p.emitStarted(key) // a process joined the pool, mirror of provider_stopped
+	return lease, nil
+}
+
+// AcquireOn obtains a turn on a specific process and returns a Lease. It is how
+// a pinned session runs a turn on its own process while the pool tracks it (so
+// eviction never reaps a process mid-turn). Without concurrent turns it waits
+// until proc has no in-flight turn, serializing turns per process; with them it
+// takes the turn alongside other sessions' turns, but still waits while
+// sessionID itself has a turn in flight (an ACP session handles one request at
+// a time, e.g. session/set_model must not overlap that session's prompt). It
+// returns ErrProcessGone if proc has left the pool.
 func (p *Pool) AcquireOn(ctx context.Context, key Key, proc Process, sessionID api.SessionID) (*Lease, error) {
 	for {
 		p.mu.Lock()
@@ -237,10 +372,8 @@ func (p *Pool) AcquireOn(ctx context.Context, key Key, proc Process, sessionID a
 			p.mu.Unlock()
 			return nil, ErrProcessGone
 		}
-		if !e.busy {
-			e.busy = true
-			e.sessionID = sessionID
-			lease := &Lease{pool: p, key: key, e: e}
+		if e.inflight == 0 || (p.concurrent(key.Provider) && (sessionID == "" || e.inflightSessions[sessionID] == 0)) {
+			lease := p.leaseLocked(key, e, sessionID)
 			p.mu.Unlock()
 			return lease, nil
 		}
@@ -258,16 +391,21 @@ func (p *Pool) AcquireOn(ctx context.Context, key Key, proc Process, sessionID a
 // not reap it while sessions remain. RemoveSession is the inverse.
 func (p *Pool) AddSession(key Key, proc Process) { p.adjustSessions(key, proc, +1) }
 
-// RemoveSession drops one hosted-session count from proc.
+// RemoveSession drops one hosted-session count from proc and wakes pending
+// placements so they re-evaluate against the new load.
 func (p *Pool) RemoveSession(key Key, proc Process) { p.adjustSessions(key, proc, -1) }
 
 func (p *Pool) adjustSessions(key Key, proc Process, delta int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if e := findEntry(p.pools[key], proc); e != nil {
+	kp := p.pools[key]
+	if e := findEntry(kp, proc); e != nil {
 		e.sessions += delta
 		if e.sessions < 0 {
 			e.sessions = 0
+		}
+		if delta < 0 {
+			kp.broadcast()
 		}
 	}
 }
@@ -283,7 +421,7 @@ func (p *Pool) RunningFor(key Key) int {
 	}
 	n := 0
 	for _, e := range kp.procs {
-		if !e.removed && !e.retiring && e.proc != nil {
+		if e.live() {
 			n++
 		}
 	}
@@ -301,15 +439,24 @@ func (p *Pool) Seen(key Key) bool {
 }
 
 // Start warms key: it ensures the pool holds at least one process for it,
-// spawning one (which emits provider_started) when none is live. It is a no-op
-// when a process — busy or idle — already exists. Use it to pre-spawn a provider
-// rather than waiting for the first turn to spawn it lazily.
+// spawning one (which emits provider_started) when none exists. It is a no-op
+// when a process — busy, idle, or still spawning — already exists. Use it to
+// pre-spawn a provider rather than waiting for the first turn to spawn it lazily.
 func (p *Pool) Start(ctx context.Context, key Key) error {
-	if p.RunningFor(key) > 0 {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return ErrPoolClosed
+	}
+	kp := p.keyPoolLocked(key)
+	if activeCount(kp) > 0 {
+		p.mu.Unlock()
 		return nil
 	}
-	// Acquire spawns when none is reusable; releasing leaves it idle in the pool.
-	lease, err := p.Acquire(ctx, key, "")
+	// Reserve and spawn under the same lock acquisition as the check, so a
+	// concurrent Start or Acquire sees the pending slot; releasing the lease
+	// leaves the process idle in the pool.
+	lease, err := p.spawnLocked(ctx, key, kp, "", 0)
 	if err != nil {
 		return err
 	}
@@ -326,7 +473,7 @@ func (p *Pool) StopKey(key Key) int {
 	var procs []Process
 	if kp := p.pools[key]; kp != nil {
 		for _, e := range kp.procs {
-			if !e.removed && !e.retiring && e.proc != nil {
+			if e.live() {
 				procs = append(procs, e.proc)
 			}
 		}
@@ -367,22 +514,33 @@ func (p *Pool) Close() error {
 	return nil
 }
 
-func (p *Pool) release(key Key, e *procEntry) {
+func (p *Pool) release(key Key, e *procEntry, sessionID api.SessionID) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e.removed {
 		return
 	}
-	e.busy = false
-	e.sessionID = ""
-	e.idleSince = p.now()
+	select {
+	case <-e.proc.Done():
+		// The process exited and its watcher has not yet removed the entry.
+		// Leave the turn recorded: a turn usually ends because its process died
+		// (the call fails), and dropping it here would race the watcher out of
+		// emitting agent_error for this session.
+		return
+	default:
+	}
+	e.end(sessionID)
+	if e.inflight == 0 {
+		e.idleSince = p.now()
+	}
 	if kp := p.pools[key]; kp != nil {
 		kp.broadcast()
 	}
 }
 
-// watch removes the entry and fails its turn when the process exits, emitting
-// stop/error events unless the exit was an intentional retirement.
+// watch removes the entry and fails its in-flight turns when the process exits,
+// emitting provider_stopped plus agent_error for every session with a turn on
+// it, unless the exit was an intentional retirement.
 func (p *Pool) watch(key Key, e *procEntry) {
 	proc := e.proc
 	p.wg.Go(func() {
@@ -394,16 +552,21 @@ func (p *Pool) watch(key Key, e *procEntry) {
 			p.removeLocked(kp, e)
 			kp.broadcast() // a slot freed; wake waiters to spawn a replacement
 		}
-		retiring, busy, sessionID := e.retiring, e.busy, e.sessionID
+		retiring := e.retiring
+		sessions := make([]api.SessionID, 0, len(e.inflightSessions))
+		for id := range e.inflightSessions {
+			sessions = append(sessions, id)
+		}
 		p.mu.Unlock()
 
-		close(e.dead) // fail any in-flight lease
+		close(e.dead) // fail every in-flight lease
 		if retiring {
 			return
 		}
 		p.emitStopped(key, "provider process exited")
-		if busy && sessionID != "" {
-			p.emitAgentError(sessionID, "provider process exited mid-turn")
+		slices.Sort(sessions) // deterministic emission order
+		for _, id := range sessions {
+			p.emitAgentError(id, "provider process exited mid-turn")
 		}
 	})
 }
@@ -421,7 +584,7 @@ func (p *Pool) evictIdle() {
 		for _, e := range kp.procs {
 			// Never evict a process that is busy, already retiring, or still
 			// hosting sessions (evicting it would fail those sessions).
-			if !e.busy && !e.removed && !e.retiring && e.sessions == 0 && e.proc != nil && now.Sub(e.idleSince) >= p.ttl {
+			if e.inflight == 0 && e.live() && e.sessions == 0 && now.Sub(e.idleSince) >= p.ttl {
 				e.retiring = true
 				toClose = append(toClose, e.proc)
 			}
@@ -484,11 +647,86 @@ func idleEntry(kp *keyPool) *procEntry {
 	for _, e := range kp.procs {
 		// A retiring entry is being intentionally closed; never lease it (its
 		// exit is silent, so a turn assigned to it would fail without events).
-		if !e.busy && !e.retiring && e.proc != nil {
+		if e.inflight == 0 && e.live() {
 			return e
 		}
 	}
 	return nil
+}
+
+// emptyIdleEntry returns a live, idle process that hosts no sessions, or nil.
+func emptyIdleEntry(kp *keyPool) *procEntry {
+	for _, e := range kp.procs {
+		if e.inflight == 0 && e.sessions == 0 && e.live() {
+			return e
+		}
+	}
+	return nil
+}
+
+// hasPendingEmptySpawn reports whether kp has a process still spawning that
+// hosts no sessions (e.g. one being warmed by Start). Once live and idle it is
+// reused by a new session, so a placement waits for it rather than spawning a
+// duplicate beside it.
+func hasPendingEmptySpawn(kp *keyPool) bool {
+	for _, e := range kp.procs {
+		if e.proc == nil && !e.retiring && !e.removed && e.sessions == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// activeCount reports how many processes in kp are live or still spawning
+// (that is, not being retired).
+func activeCount(kp *keyPool) int {
+	n := 0
+	for _, e := range kp.procs {
+		if !e.retiring && !e.removed {
+			n++
+		}
+	}
+	return n
+}
+
+// sharedEntry picks the existing process a new session should share when no
+// new process is spawned for it: with concurrent turns the least-loaded live
+// process, otherwise the least-loaded idle one (nil when all are busy).
+func sharedEntry(kp *keyPool, concurrent bool) *procEntry {
+	if concurrent {
+		return leastLoadedEntry(kp)
+	}
+	return leastLoadedIdleEntry(kp)
+}
+
+// leastLoadedIdleEntry returns the live, idle process hosting the fewest
+// sessions, or nil when none is idle.
+func leastLoadedIdleEntry(kp *keyPool) *procEntry {
+	var best *procEntry
+	for _, e := range kp.procs {
+		if e.live() && e.inflight == 0 && (best == nil || e.sessions < best.sessions) {
+			best = e
+		}
+	}
+	return best
+}
+
+// leastLoadedEntry returns the live process hosting the fewest sessions,
+// preferring an idle one among equals, or nil when none is live.
+func leastLoadedEntry(kp *keyPool) *procEntry {
+	var best *procEntry
+	for _, e := range kp.procs {
+		if !e.live() {
+			continue
+		}
+		if best == nil || cmp.Or(
+			cmp.Compare(e.sessions, best.sessions),
+			cmp.Compare(min(e.inflight, 1), min(best.inflight, 1)),
+		) < 0 {
+			best = e
+		}
+	}
+	return best
 }
 
 // emitStarted publishes provider_started on the workspace stream: a provider

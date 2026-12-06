@@ -25,6 +25,8 @@ type fakeAgent struct {
 
 	started chan string   // if set, receives a session id when a prompt handler starts
 	gate    chan struct{} // if set, prompt handlers block on it
+	failNew bool          // if set, session/new fails
+	fixedID string        // if set, session/new always returns this id
 
 	// modes/models/configOptions returned in the session/new reply (nil = none).
 	newModes         *acpModeState
@@ -40,9 +42,16 @@ func (a *fakeAgent) handle(_ context.Context, req *rpc.Request) (any, error) {
 	switch req.Method {
 	case MethodNewSession:
 		a.mu.Lock()
+		if a.failNew {
+			a.mu.Unlock()
+			return nil, &rpc.Error{Code: rpc.CodeInternalError, Message: "session/new refused"}
+		}
 		a.lastNew = append(json.RawMessage(nil), req.Params...)
 		a.nextSess++
 		id := fmt.Sprintf("sess-%d", a.nextSess)
+		if a.fixedID != "" {
+			id = a.fixedID
+		}
 		res := NewSessionResult{SessionID: id, Modes: a.newModes, Models: a.newModels, ConfigOptions: a.newConfigOptions}
 		a.mu.Unlock()
 		return res, nil
@@ -111,6 +120,22 @@ func openSession(t *testing.T, m *Manager, key Key) *Session {
 		t.Fatalf("Open: %v", err)
 	}
 	return s
+}
+
+// waitStarted waits for the agent to start a prompt handler and returns its
+// session id. It fails the test fast (instead of hanging until the package
+// timeout) if no prompt starts in time or a prompt in errs fails first.
+func waitStarted(t *testing.T, agent *fakeAgent, errs <-chan error) string {
+	t.Helper()
+	select {
+	case id := <-agent.started:
+		return id
+	case err := <-errs:
+		t.Fatalf("prompt failed before its turn started: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for a prompt turn to start")
+	}
+	return ""
 }
 
 func prompt(t *testing.T, m *Manager, id api.SessionID) PromptResult {
@@ -215,7 +240,7 @@ func TestOneActiveTurnPerProcess(t *testing.T) {
 	}()
 
 	// First turn's handler is running and gated.
-	if got := <-agent.started; got != string(s1.ID) {
+	if got := waitStarted(t, agent, nil); got != string(s1.ID) {
 		t.Fatalf("first started = %q, want %s", got, s1.ID)
 	}
 
@@ -235,7 +260,7 @@ func TestOneActiveTurnPerProcess(t *testing.T) {
 	close(agent.gate) // release both turns
 	<-done1
 	<-done2
-	if got := <-agent.started; got != string(s2.ID) {
+	if got := waitStarted(t, agent, nil); got != string(s2.ID) {
 		t.Errorf("second started = %q, want %s", got, s2.ID)
 	}
 }
@@ -486,5 +511,236 @@ func TestSetModeUnknownSession(t *testing.T) {
 	defer cancel()
 	if err := m.SetMode(ctx, "nope", "x"); !errors.Is(err, ErrNoSession) {
 		t.Errorf("SetMode unknown session err = %v, want ErrNoSession", err)
+	}
+}
+
+// countingSpawner wraps agentSpawner, counting spawns.
+type countingSpawner struct {
+	spawn SpawnFunc
+	mu    sync.Mutex
+	n     int
+}
+
+func (c *countingSpawner) fn(ctx context.Context, key Key) (Process, error) {
+	c.mu.Lock()
+	c.n++
+	c.mu.Unlock()
+	return c.spawn(ctx, key)
+}
+
+func (c *countingSpawner) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n
+}
+
+// newCountingManager is newManager with a spawn counter and an emitter.
+func newCountingManager(t *testing.T, agent *fakeAgent, em Emitter, opts Options) (*Manager, *countingSpawner) {
+	t.Helper()
+	cs := &countingSpawner{spawn: agentSpawner(t, agent)}
+	p := NewPool(cs.fn, em, opts)
+	t.Cleanup(func() { _ = p.Close() })
+	return NewManager(p), cs
+}
+
+// TestOpenReusesPrewarmedProcess pins that the first Open after provider.start
+// pre-warmed a process lands on it rather than spawning a duplicate.
+func TestOpenReusesPrewarmedProcess(t *testing.T) {
+	m, cs := newCountingManager(t, &fakeAgent{}, nil, Options{Max: 4})
+	if err := m.pool.Start(context.Background(), testKey); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	openSession(t, m, testKey)
+	if cs.count() != 1 {
+		t.Errorf("spawned %d, want 1 (pre-warmed process reused)", cs.count())
+	}
+	// A second session gets its own process so its turns can run in parallel.
+	openSession(t, m, testKey)
+	if cs.count() != 2 {
+		t.Errorf("spawned %d after second Open, want 2", cs.count())
+	}
+}
+
+// TestOpenFailureReleasesPlacement pins that a failed session/new undoes the
+// placement's session credit: the process is left unoccupied, so the next Open
+// reuses it instead of spawning.
+func TestOpenFailureReleasesPlacement(t *testing.T) {
+	agent := &fakeAgent{failNew: true}
+	m, cs := newCountingManager(t, agent, nil, Options{Max: 4})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := m.Open(ctx, testKey, NewSessionParams{Cwd: "/repo"}); err == nil {
+		t.Fatal("Open should surface the session/new failure")
+	}
+	agent.mu.Lock()
+	agent.failNew = false
+	agent.mu.Unlock()
+
+	openSession(t, m, testKey)
+	if cs.count() != 1 {
+		t.Errorf("spawned %d, want 1 (failed placement left the process reusable)", cs.count())
+	}
+}
+
+// TestSessionTurnScheduling proves where two sessions' turns run: each session
+// opens, then both prompt while the agent gates every prompt handler. Turns are
+// parallel when both handlers start before the gate opens (a deterministic
+// barrier: a serialized second turn cannot start until the first returns).
+func TestSessionTurnScheduling(t *testing.T) {
+	tests := []struct {
+		name         string
+		max          int
+		concurrent   bool
+		wantSameProc bool
+		wantParallel bool
+	}{
+		{name: "spread across processes", max: 2, wantSameProc: false, wantParallel: true},
+		{name: "max one serializes", max: 1, wantSameProc: true, wantParallel: false},
+		{name: "concurrent turns share a process", max: 4, concurrent: true, wantSameProc: true, wantParallel: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &fakeAgent{started: make(chan string, 2), gate: make(chan struct{})}
+			m, _ := newCountingManager(t, agent, nil, Options{Max: tt.max, ConcurrentTurns: concurrentFor(tt.concurrent)})
+
+			s1 := openSession(t, m, testKey)
+			s2 := openSession(t, m, testKey)
+			if same := s1.client == s2.client; same != tt.wantSameProc {
+				t.Fatalf("sessions share a process = %v, want %v", same, tt.wantSameProc)
+			}
+
+			var wg sync.WaitGroup
+			errs := make(chan error, 2)
+			for _, s := range []*Session{s1, s2} {
+				wg.Go(func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					_, err := m.Prompt(ctx, s.ID, PromptParams{Prompt: []json.RawMessage{json.RawMessage(`{"type":"text","text":"hi"}`)}})
+					if err != nil {
+						errs <- fmt.Errorf("prompt %s: %w", s.ID, err)
+					}
+				})
+			}
+			// Open the gate on any exit so a failed assertion never strands the
+			// gated handlers (and wg.Wait) until the package timeout.
+			var gateOnce sync.Once
+			openGate := func() { gateOnce.Do(func() { close(agent.gate) }) }
+			t.Cleanup(func() { openGate(); wg.Wait() })
+
+			waitStarted(t, agent, errs) // the first turn is running and gated
+			select {
+			case <-agent.started:
+				if !tt.wantParallel {
+					t.Error("second turn started while the first held the process")
+				}
+			case <-time.After(barrierWait(tt.wantParallel)):
+				if tt.wantParallel {
+					t.Error("second turn did not start while the first was in flight")
+				}
+			}
+			openGate()
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				t.Error(err)
+			}
+			if got := len(agent.gotPrompts()); got != 2 {
+				t.Errorf("agent handled %d prompts, want 2", got)
+			}
+		})
+	}
+}
+
+// barrierWait bounds how long TestSessionTurnScheduling waits for the second
+// turn to start: generously when it must (a failure only on a real stall), and
+// briefly when it must not (the serialized turn is blocked on the gate, so a
+// short window suffices to catch an overlap).
+func barrierWait(wantStart bool) time.Duration {
+	if wantStart {
+		return 2 * time.Second
+	}
+	return 100 * time.Millisecond
+}
+
+// TestConcurrentTurnsCrashFailsBothSessions covers a concurrent-turns provider
+// dying mid-turn with two sessions' turns in flight on its one process: both
+// prompts fail and both sessions get agent_error.
+func TestConcurrentTurnsCrashFailsBothSessions(t *testing.T) {
+	agent := &fakeAgent{started: make(chan string, 2), gate: make(chan struct{})}
+	t.Cleanup(func() { close(agent.gate) }) // unblock the orphaned handlers
+	em := &fakeEmitter{}
+	m, _ := newCountingManager(t, agent, em, Options{Max: 4, ConcurrentTurns: concurrentFor(true)})
+
+	s1 := openSession(t, m, testKey)
+	s2 := openSession(t, m, testKey)
+	if s1.client != s2.client {
+		t.Fatal("concurrent-turns sessions should share one process")
+	}
+
+	errs := make(chan error, 2)
+	for _, s := range []*Session{s1, s2} {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := m.Prompt(ctx, s.ID, PromptParams{Prompt: []json.RawMessage{json.RawMessage(`{"type":"text","text":"hi"}`)}})
+			errs <- err
+		}()
+	}
+	waitStarted(t, agent, errs)
+	waitStarted(t, agent, errs) // both turns in flight on the shared process
+
+	_ = s1.client.Close() // the process dies mid-turn (not a pool retirement)
+
+	for range 2 {
+		if err := <-errs; err == nil {
+			t.Error("Prompt succeeded on a crashed process")
+		}
+	}
+	want := []api.StreamID{api.SessionStream(s1.ID), api.SessionStream(s2.ID)}
+	waitFor(t, func() bool { return fmt.Sprint(em.agentErrorStreams()) == fmt.Sprint(want) }, "agent_error for both sessions")
+}
+
+// TestOpenRejectsDuplicateSessionID covers a provider handing a second process's
+// session the id of a live session: Open fails, undoes the new placement's
+// credit, and leaves the live session registered and promptable on its process.
+func TestOpenRejectsDuplicateSessionID(t *testing.T) {
+	agent := &fakeAgent{fixedID: "dup"}
+	m := newManager(t, agent, Options{Max: 2})
+
+	s1 := openSession(t, m, testKey)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	s2, err := m.Open(ctx, testKey, NewSessionParams{Cwd: "/repo"})
+	if !errors.Is(err, ErrDuplicateSession) {
+		t.Fatalf("Open with colliding id: session=%v err=%v, want ErrDuplicateSession", s2, err)
+	}
+
+	m.mu.Lock()
+	live := m.sessions[s1.ID]
+	m.mu.Unlock()
+	if live != s1 {
+		t.Fatal("duplicate Open replaced the live session")
+	}
+	if res := prompt(t, m, s1.ID); res.StopReason != "end_turn" {
+		t.Errorf("live session prompt stop = %q, want end_turn", res.StopReason)
+	}
+
+	// The second process got the rejected placement; its credit is undone, so
+	// only the live session's process still hosts a session.
+	m.pool.mu.Lock()
+	defer m.pool.mu.Unlock()
+	kp := m.pool.pools[testKey]
+	if len(kp.procs) != 2 {
+		t.Fatalf("pool holds %d processes, want 2", len(kp.procs))
+	}
+	for _, e := range kp.procs {
+		want := 0
+		if e.proc == Process(s1.client) {
+			want = 1
+		}
+		if e.sessions != want {
+			t.Errorf("process hosts %d sessions, want %d", e.sessions, want)
+		}
 	}
 }

@@ -3,8 +3,10 @@ package acp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -507,6 +509,53 @@ func TestStartEmitsStartedOnLazySpawn(t *testing.T) {
 	}
 }
 
+// TestStartNoOpWhileSpawning pins that Start does not spawn a duplicate warmup
+// process while an initial spawn is still in flight (reserved in the pool but
+// not yet live).
+func TestStartNoOpWhileSpawning(t *testing.T) {
+	spawnStarted := make(chan struct{})
+	release := make(chan struct{})
+	var spawns atomic.Int32
+	spawnFn := func(_ context.Context, _ Key) (Process, error) {
+		if spawns.Add(1) == 1 {
+			close(spawnStarted)
+		}
+		<-release
+		return &fakeProc{done: make(chan struct{})}, nil
+	}
+	p := NewPool(spawnFn, nil, Options{Max: 3})
+	t.Cleanup(func() { _ = p.Close() })
+
+	first := make(chan error, 1)
+	go func() { first <- p.Start(context.Background(), testKey) }()
+	<-spawnStarted // the initial spawn is reserved but not yet live
+
+	done := make(chan error, 1)
+	go func() { done <- p.Start(context.Background(), testKey) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("second Start: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second Start blocked behind the in-flight spawn")
+	}
+	if n := spawns.Load(); n != 1 {
+		t.Errorf("spawned %d, want 1 (no duplicate warmup)", n)
+	}
+
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+	if n := spawns.Load(); n != 1 {
+		t.Errorf("spawned %d after warmup finished, want 1", n)
+	}
+	if got := p.RunningFor(testKey); got != 1 {
+		t.Errorf("RunningFor = %d, want 1", got)
+	}
+}
+
 func TestStopKeyTerminatesAndEmitsStopped(t *testing.T) {
 	sp := &spawner{}
 	em := &fakeEmitter{}
@@ -539,5 +588,413 @@ func TestStopKeyTerminatesAndEmitsStopped(t *testing.T) {
 	// Stopping a key with nothing running reports zero and is not an error.
 	if got := p.StopKey(testKey); got != 0 {
 		t.Errorf("StopKey on empty key = %d, want 0", got)
+	}
+}
+
+// placeSession places a new session through AcquireForNewSession and releases
+// the session/new turn, returning the chosen process.
+func placeSession(t *testing.T, p *Pool) Process {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	l, err := p.AcquireForNewSession(ctx, testKey)
+	if err != nil {
+		t.Fatalf("AcquireForNewSession: %v", err)
+	}
+	l.Release()
+	return l.Process()
+}
+
+func concurrentFor(enabled bool) func(api.ProviderID) bool {
+	return func(api.ProviderID) bool { return enabled }
+}
+
+// TestAcquireForNewSessionReusesPrewarmed pins that a process pre-warmed by
+// Start (hosting no sessions) takes the first session instead of a duplicate
+// being spawned beside it.
+func TestAcquireForNewSessionReusesPrewarmed(t *testing.T) {
+	for _, concurrent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("concurrent=%v", concurrent), func(t *testing.T) {
+			sp := &spawner{}
+			p := NewPool(sp.fn, nil, Options{Max: 4, ConcurrentTurns: concurrentFor(concurrent)})
+			t.Cleanup(func() { _ = p.Close() })
+
+			if err := p.Start(context.Background(), testKey); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			got := placeSession(t, p)
+			if got != sp.procs[0] {
+				t.Error("first session did not land on the pre-warmed process")
+			}
+			if sp.count() != 1 {
+				t.Errorf("spawned %d, want 1 (pre-warmed process reused)", sp.count())
+			}
+		})
+	}
+}
+
+// TestAcquireForNewSessionPlacement covers the spread-first placement: without
+// concurrent turns each session gets its own process up to Max, then sessions
+// share the least-loaded process; with concurrent turns sessions share one.
+func TestAcquireForNewSessionPlacement(t *testing.T) {
+	tests := []struct {
+		name         string
+		max          int
+		concurrent   bool
+		opens        int
+		wantSpawns   int
+		wantSessions []int // hosted sessions per process, in spawn order
+	}{
+		{name: "spread up to max", max: 3, opens: 3, wantSpawns: 3, wantSessions: []int{1, 1, 1}},
+		{name: "share least loaded at max", max: 2, opens: 5, wantSpawns: 2, wantSessions: []int{3, 2}},
+		{name: "max one multiplexes", max: 1, opens: 3, wantSpawns: 1, wantSessions: []int{3}},
+		{name: "concurrent turns pack", max: 4, concurrent: true, opens: 3, wantSpawns: 1, wantSessions: []int{3}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sp := &spawner{}
+			p := NewPool(sp.fn, nil, Options{Max: tt.max, ConcurrentTurns: concurrentFor(tt.concurrent)})
+			t.Cleanup(func() { _ = p.Close() })
+
+			for range tt.opens {
+				placeSession(t, p)
+			}
+			if sp.count() != tt.wantSpawns {
+				t.Errorf("spawned %d, want %d", sp.count(), tt.wantSpawns)
+			}
+			if got := hostedSessions(p, sp); fmt.Sprint(got) != fmt.Sprint(tt.wantSessions) {
+				t.Errorf("hosted sessions = %v, want %v", got, tt.wantSessions)
+			}
+		})
+	}
+}
+
+// hostedSessions reports each spawned process's hosted-session count.
+func hostedSessions(p *Pool, sp *spawner) []int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	out := make([]int, len(sp.procs))
+	for i, fp := range sp.procs {
+		if e := findEntry(p.pools[testKey], fp); e != nil {
+			out[i] = e.sessions
+		}
+	}
+	return out
+}
+
+// TestAcquireForNewSessionReservesBeforeSessionNew covers two placements racing:
+// the first is still running session/new (its lease held) when the second
+// arrives, and the up-front session credit steers the second to a new process.
+func TestAcquireForNewSessionReservesBeforeSessionNew(t *testing.T) {
+	sp := &spawner{}
+	p := NewPool(sp.fn, nil, Options{Max: 2})
+	t.Cleanup(func() { _ = p.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	l1, err := p.AcquireForNewSession(ctx, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l1.Release()
+	l2, err := p.AcquireForNewSession(ctx, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l2.Release()
+	if l1.Process() == l2.Process() {
+		t.Error("racing placements shared a process below Max")
+	}
+}
+
+// TestAcquireForNewSessionWaitsForBusyAtMax pins that at Max without concurrent
+// turns a placement waits for the chosen process's turn to end rather than
+// overlapping session/new with it.
+func TestAcquireForNewSessionWaitsForBusyAtMax(t *testing.T) {
+	sp := &spawner{}
+	p := NewPool(sp.fn, nil, Options{Max: 1})
+	t.Cleanup(func() { _ = p.Close() })
+
+	proc := placeSession(t, p)
+	turn, err := p.AcquireOn(context.Background(), testKey, proc, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := make(chan *Lease, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		l, err := p.AcquireForNewSession(ctx, testKey)
+		if err != nil {
+			t.Errorf("AcquireForNewSession: %v", err)
+			return
+		}
+		got <- l
+	}()
+	select {
+	case <-got:
+		t.Fatal("placement overlapped an in-flight turn at Max")
+	case <-time.After(100 * time.Millisecond):
+	}
+	turn.Release()
+	select {
+	case l := <-got:
+		if l.Process() != proc {
+			t.Error("placement at Max did not reuse the only process")
+		}
+		l.Release()
+	case <-time.After(2 * time.Second):
+		t.Fatal("placement never proceeded after the turn ended")
+	}
+}
+
+// TestAcquireForNewSessionSpawnsBesideBusyEmptyProcess pins that a process
+// hosting no sessions but still mid-request (its last session was stopped while
+// a turn finished) does not stall a new placement below Max: a new process is
+// spawned instead of waiting for the busy one.
+func TestAcquireForNewSessionSpawnsBesideBusyEmptyProcess(t *testing.T) {
+	sp := &spawner{}
+	p := NewPool(sp.fn, nil, Options{Max: 2})
+	t.Cleanup(func() { _ = p.Close() })
+
+	proc := placeSession(t, p)
+	turn, err := p.AcquireOn(context.Background(), testKey, proc, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer turn.Release()
+	p.RemoveSession(testKey, proc) // sessions == 0, inflight == 1
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	l, err := p.AcquireForNewSession(ctx, testKey)
+	if err != nil {
+		t.Fatalf("AcquireForNewSession stalled behind a busy empty process: %v", err)
+	}
+	defer l.Release()
+	if l.Process() == proc {
+		t.Error("placement shared the busy process instead of spawning")
+	}
+	if sp.count() != 2 {
+		t.Errorf("spawned %d, want 2", sp.count())
+	}
+}
+
+// TestAcquireOnConcurrentTurns pins that a concurrent-turns provider leases
+// several turns on one process at once, while the default serializes them.
+func TestAcquireOnConcurrentTurns(t *testing.T) {
+	tests := []struct {
+		name       string
+		concurrent bool
+		wantSecond bool // the second AcquireOn succeeds while the first is held
+	}{
+		{name: "serialized by default", concurrent: false, wantSecond: false},
+		{name: "concurrent turns overlap", concurrent: true, wantSecond: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sp := &spawner{}
+			p := NewPool(sp.fn, nil, Options{Max: 1, ConcurrentTurns: concurrentFor(tt.concurrent)})
+			t.Cleanup(func() { _ = p.Close() })
+
+			proc := placeSession(t, p)
+			l1, err := p.AcquireOn(context.Background(), testKey, proc, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l1.Release()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			l2, err := p.AcquireOn(ctx, testKey, proc, "s2")
+			if gotSecond := err == nil; gotSecond != tt.wantSecond {
+				t.Fatalf("second AcquireOn err = %v, want success=%v", err, tt.wantSecond)
+			}
+			if l2 != nil {
+				l2.Release()
+			}
+		})
+	}
+}
+
+// TestCrashFailsEveryConcurrentTurn covers crash attribution with several turns
+// in flight on one concurrent-turns process: every lease fails and every
+// in-flight session gets agent_error, while a released one does not.
+func TestCrashFailsEveryConcurrentTurn(t *testing.T) {
+	sp := &spawner{}
+	em := &fakeEmitter{}
+	p := NewPool(sp.fn, em, Options{Max: 1, ConcurrentTurns: concurrentFor(true)})
+	t.Cleanup(func() { _ = p.Close() })
+
+	proc := placeSession(t, p)
+	var leases []*Lease
+	for _, sid := range []api.SessionID{"s1", "s2", "s3"} {
+		l, err := p.AcquireOn(context.Background(), testKey, proc, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leases = append(leases, l)
+	}
+	leases[2].Release() // s3's turn finished before the crash
+	sp.procs[0].crash()
+
+	for i, l := range leases[:2] {
+		select {
+		case <-l.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatalf("lease %d Done did not fire on crash", i)
+		}
+	}
+	want := []api.StreamID{api.SessionStream("s1"), api.SessionStream("s2")}
+	waitFor(t, func() bool { return fmt.Sprint(em.agentErrorStreams()) == fmt.Sprint(want) }, "agent_error for s1 and s2")
+}
+
+// TestConcurrentTurnsBlockEviction pins that an idle-TTL sweep never reaps a
+// process while any of its overlapping turns is still in flight.
+func TestConcurrentTurnsBlockEviction(t *testing.T) {
+	sp := &spawner{}
+	clock := &fakeClock{t: time.Now()}
+	p := NewPool(sp.fn, nil, Options{Max: 1, IdleTTL: time.Minute, Now: clock.now, ConcurrentTurns: concurrentFor(true)})
+	t.Cleanup(func() { _ = p.Close() })
+
+	l1 := acquire(t, p, "s1")
+	l2, err := p.AcquireOn(context.Background(), testKey, l1.Process(), "s2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l1.Release() // one turn still in flight
+
+	clock.advance(2 * time.Minute)
+	p.evictIdle()
+	select {
+	case <-sp.procs[0].Done():
+		t.Fatal("process evicted with a turn still in flight")
+	default:
+	}
+
+	l2.Release()
+	clock.advance(2 * time.Minute)
+	p.evictIdle()
+	select {
+	case <-sp.procs[0].Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle process not evicted once every turn ended")
+	}
+}
+
+// agentErrorStreams returns the stream ids of the agent_error events emitted.
+func (e *fakeEmitter) agentErrorStreams() []api.StreamID {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []api.StreamID
+	for _, ev := range e.ev {
+		if ev.Type == "agent_error" {
+			out = append(out, ev.StreamID)
+		}
+	}
+	return out
+}
+
+// TestAcquireOnConcurrentTurnsSerializesSameSession pins that a concurrent-turns
+// provider overlaps turns for different sessions on one process, while a second
+// request for the same session (e.g. set_model during a prompt) waits for the
+// first to release.
+func TestAcquireOnConcurrentTurnsSerializesSameSession(t *testing.T) {
+	sp := &spawner{}
+	p := NewPool(sp.fn, nil, Options{Max: 1, ConcurrentTurns: concurrentFor(true)})
+	t.Cleanup(func() { _ = p.Close() })
+
+	proc := placeSession(t, p)
+	placeSession(t, p)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	l1, err := p.AcquireOn(ctx, testKey, proc, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2, err := p.AcquireOn(ctx, testKey, proc, "s2")
+	if err != nil {
+		t.Fatalf("different session did not overlap on the shared process: %v", err)
+	}
+	defer l2.Release()
+
+	got := make(chan *Lease, 1)
+	go func() {
+		l, err := p.AcquireOn(ctx, testKey, proc, "s1")
+		if err != nil {
+			t.Errorf("same-session AcquireOn: %v", err)
+			return
+		}
+		got <- l
+	}()
+	select {
+	case l := <-got:
+		l.Release()
+		t.Fatal("same-session request overlapped its in-flight turn")
+	case <-time.After(100 * time.Millisecond):
+	}
+	l1.Release()
+	select {
+	case l := <-got:
+		l.Release()
+	case <-time.After(2 * time.Second):
+		t.Fatal("same-session request never proceeded after the first released")
+	}
+}
+
+// TestRemoveSessionWakesPendingPlacements pins that dropping a hosted session
+// broadcasts a state change, so a placement waiting in AcquireForNewSession
+// re-evaluates against the new load immediately.
+func TestRemoveSessionWakesPendingPlacements(t *testing.T) {
+	sp := &spawner{}
+	p := NewPool(sp.fn, nil, Options{Max: 1})
+	t.Cleanup(func() { _ = p.Close() })
+
+	proc := placeSession(t, p)
+	p.mu.Lock()
+	wait := p.pools[testKey].notify
+	p.mu.Unlock()
+
+	p.RemoveSession(testKey, proc)
+	select {
+	case <-wait:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RemoveSession did not wake pending placements")
+	}
+}
+
+// TestAcquireForNewSessionPrefersIdleAtMax pins that at Max without concurrent
+// turns a placement lands on an idle process even when it hosts more sessions,
+// rather than stalling behind a busy process hosting fewer (e.g. one waiting on
+// a permission approval).
+func TestAcquireForNewSessionPrefersIdleAtMax(t *testing.T) {
+	sp := &spawner{}
+	p := NewPool(sp.fn, nil, Options{Max: 2})
+	t.Cleanup(func() { _ = p.Close() })
+
+	busy := placeSession(t, p)
+	idle := placeSession(t, p)
+	p.AddSession(testKey, idle) // idle hosts 2 sessions, busy hosts 1
+	turn, err := p.AcquireOn(context.Background(), testKey, busy, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer turn.Release()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	l, err := p.AcquireForNewSession(ctx, testKey)
+	if err != nil {
+		t.Fatalf("placement stalled behind the busy process: %v", err)
+	}
+	defer l.Release()
+	if l.Process() != idle {
+		t.Error("placement did not land on the idle process")
+	}
+	if got := hostedSessions(p, sp); fmt.Sprint(got) != "[1 3]" {
+		t.Errorf("hosted sessions = %v, want [1 3]", got)
 	}
 }
