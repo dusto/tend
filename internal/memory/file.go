@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -34,8 +36,10 @@ const (
 // index so search and get query structured entries rather than grepping files,
 // and reloads only when the directory changes. It is safe for concurrent use.
 type FileProvider struct {
-	ws  api.WorkspaceID
-	dir string
+	ws        api.WorkspaceID
+	dir       string
+	anchorDir string // optional parent root (e.g. repo root for InRepoFactory)
+	relDir    string // relative path beneath anchorDir (e.g. ".tend/memory")
 
 	mu    sync.Mutex
 	cache map[api.MemoryID]api.MemoryEntry
@@ -47,6 +51,18 @@ type FileProvider struct {
 // workspace ws. A missing directory is not an error: it reads as empty.
 func NewFileProvider(ws api.WorkspaceID, dir string) *FileProvider {
 	return &FileProvider{ws: ws, dir: dir}
+}
+
+// newAnchoredFileProvider confines memory reads and writes to relDir beneath
+// anchorDir using os.OpenRoot, preventing symlinked intermediate directories
+// (such as .tend or .tend/memory) from escaping anchorDir.
+func newAnchoredFileProvider(ws api.WorkspaceID, anchorDir, relDir string) *FileProvider {
+	return &FileProvider{
+		ws:        ws,
+		dir:       filepath.Join(anchorDir, relDir),
+		anchorDir: anchorDir,
+		relDir:    relDir,
+	}
 }
 
 // Search returns memories whose title, tags, or body match the query, ranked by
@@ -182,7 +198,12 @@ func (p *FileProvider) Write(_ context.Context, in api.MemoryWriteParams) (api.M
 		CreatedAt:   time.Now().UTC(),
 		Provenance:  in.Provenance,
 	}
-	if err := writeFileAtomic(filepath.Join(p.dir, string(id)+".md"), renderMemory(e)); err != nil {
+	root, err := p.openRoot(true)
+	if err != nil {
+		return api.MemoryEntry{}, err
+	}
+	defer func() { _ = root.Close() }()
+	if err := writeFileAtomicRoot(root, string(id)+".md", renderMemory(e)); err != nil {
 		return api.MemoryEntry{}, err
 	}
 	return e, nil
@@ -372,22 +393,100 @@ func randomSuffix() string {
 	return hex.EncodeToString(buf[:])
 }
 
-// writeFileAtomic writes data to path via a temp file in the same directory then
-// a rename, so a reader never observes a partially written file. It creates the
-// parent directory on demand.
-func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+// openRoot opens the memory store directory confined behind an *os.Root so
+// reads and writes cannot follow symlinks outside the authorized memory root.
+// When create is false and the directory does not exist, it returns (nil, nil).
+func (p *FileProvider) openRoot(create bool) (*os.Root, error) {
+	if p.anchorDir != "" {
+		anchor, err := os.OpenRoot(p.anchorDir)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && !create {
+				return nil, nil
+			}
+			return nil, err
+		}
+		defer func() { _ = anchor.Close() }()
+		if create {
+			if err := anchor.MkdirAll(p.relDir, 0o755); err != nil {
+				return nil, err
+			}
+		}
+		sub, err := anchor.OpenRoot(p.relDir)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && !create {
+				return nil, nil
+			}
+			return nil, err
+		}
+		return sub, nil
+	}
+
+	dir := filepath.Clean(p.dir)
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		if !create {
+			return nil, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent != dir {
+			if err := os.MkdirAll(parent, 0o755); err != nil {
+				return nil, err
+			}
+		}
+		if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		fi, err = os.Lstat(dir)
+		if err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("memory: store dir %s is a symlink; refusing", dir)
+	}
+	if !fi.IsDir() {
+		return nil, fmt.Errorf("memory: store dir %s is not a directory", dir)
+	}
+	return os.OpenRoot(dir)
+}
+
+// writeFileAtomicRoot writes data to name inside root via a temp file + rename
+// confined strictly to root, refusing to follow or overwrite a symlink target.
+func writeFileAtomicRoot(root *os.Root, name string, data []byte) error {
+	if fi, err := root.Lstat(name); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("memory: target %q is a symlink; refusing", name)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".memory-*.tmp")
+
+	var (
+		tmp     *os.File
+		tmpName string
+		err     error
+	)
+	for range 8 {
+		tmpName = ".memory-" + randomSuffix() + randomSuffix() + ".tmp"
+		tmp, err = root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+	}
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	// On any error after creation, don't leave the temp file behind. After a
-	// successful rename the temp no longer exists, so the Remove is a harmless no-op.
-	defer func() { _ = os.Remove(tmpName) }()
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = root.Remove(tmpName)
+		}
+	}()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return err
@@ -395,10 +494,11 @@ func writeFileAtomic(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
+	if err := root.Rename(tmpName, name); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	renamed = true
+	return nil
 }
 
 // ErrNotFound reports that a memory id does not exist in the workspace.
@@ -410,7 +510,16 @@ func (p *FileProvider) index() (map[api.MemoryID]api.MemoryEntry, []api.MemoryID
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	sig, files, err := scan(p.dir)
+	root, err := p.openRoot(false)
+	if err != nil {
+		return nil, nil, err
+	}
+	if root == nil {
+		return map[api.MemoryID]api.MemoryEntry{}, nil, nil
+	}
+	defer func() { _ = root.Close() }()
+
+	sig, files, err := scanRoot(root)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -421,9 +530,9 @@ func (p *FileProvider) index() (map[api.MemoryID]api.MemoryEntry, []api.MemoryID
 	cache := make(map[api.MemoryID]api.MemoryEntry, len(files))
 	order := make([]api.MemoryID, 0, len(files))
 	for _, f := range files {
-		e, err := p.parseFile(f)
+		e, err := p.parseFileRoot(root, f)
 		if err != nil {
-			continue // a malformed file is skipped, not fatal for the whole index
+			continue // a malformed or disallowed file is skipped, not fatal for the whole index
 		}
 		if _, dup := cache[e.ID]; !dup {
 			order = append(order, e.ID)
@@ -435,26 +544,30 @@ func (p *FileProvider) index() (map[api.MemoryID]api.MemoryEntry, []api.MemoryID
 	return cache, order, nil
 }
 
-// scan lists the markdown files under dir and computes a signature that changes
-// when a file is added, removed, or modified. A missing directory yields no files.
-func scan(dir string) (string, []string, error) {
+// scanRoot lists regular markdown files confined within root and computes a
+// signature that changes when a file is added, removed, or modified. Symlinks
+// (files or directories) are skipped and never traversed.
+func scanRoot(root *os.Root) (string, []string, error) {
 	var files []string
 	var b strings.Builder
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+	err := fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil {
-			if os.IsNotExist(err) {
+			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
 			return err
 		}
-		if d.IsDir() || !strings.EqualFold(filepath.Ext(path), ".md") {
+		if d.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
-		// Include the file only if it can be stat'd; one that vanished mid-walk is
-		// skipped rather than aborting the whole scan.
-		if info, ierr := d.Info(); ierr == nil {
-			files = append(files, path)
-			fmt.Fprintf(&b, "%s:%d:%d\n", path, info.Size(), info.ModTime().UnixNano())
+		if d.IsDir() || !strings.EqualFold(filepath.Ext(rel), ".md") {
+			return nil
+		}
+		// Verify via root.Lstat that the target is a regular file inside root;
+		// a file that vanished mid-walk is skipped rather than aborting the scan.
+		if info, ierr := root.Lstat(rel); ierr == nil && info.Mode().IsRegular() {
+			files = append(files, rel)
+			fmt.Fprintf(&b, "%s:%d:%d\n", rel, info.Size(), info.ModTime().UnixNano())
 		}
 		return nil
 	})
@@ -464,10 +577,17 @@ func scan(dir string) (string, []string, error) {
 	return b.String(), files, nil
 }
 
-// parseFile reads one memory file: YAML frontmatter (between --- fences) followed
-// by the markdown body.
-func (p *FileProvider) parseFile(path string) (api.MemoryEntry, error) {
-	data, err := os.ReadFile(path)
+// parseFileRoot reads one memory file strictly within root: YAML frontmatter
+// (between --- fences) followed by the markdown body.
+func (p *FileProvider) parseFileRoot(root *os.Root, rel string) (api.MemoryEntry, error) {
+	info, err := root.Lstat(rel)
+	if err != nil {
+		return api.MemoryEntry{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return api.MemoryEntry{}, fmt.Errorf("memory: %q is not a regular file", rel)
+	}
+	data, err := root.ReadFile(rel)
 	if err != nil {
 		return api.MemoryEntry{}, err
 	}
@@ -482,7 +602,7 @@ func (p *FileProvider) parseFile(path string) (api.MemoryEntry, error) {
 	kind := firstNonEmpty(meta.Kind, api.MemoryKindNote)
 	apply, globs := normalizeSteering(kind, meta.Apply, meta.Globs)
 	e := api.MemoryEntry{
-		ID:          api.MemoryID(firstNonEmpty(meta.ID, baseName(path))),
+		ID:          api.MemoryID(firstNonEmpty(meta.ID, baseName(rel))),
 		WorkspaceID: p.ws,
 		Kind:        kind,
 		Apply:       apply,
@@ -491,7 +611,7 @@ func (p *FileProvider) parseFile(path string) (api.MemoryEntry, error) {
 		Tags:        meta.Tags,
 		Task:        p.taskRef(meta.Task),
 		Text:        strings.TrimSpace(string(body)),
-		CreatedAt:   meta.created(fileModTime(path)),
+		CreatedAt:   meta.created(info.ModTime()),
 		Provenance:  meta.Provenance.entry(),
 	}
 	return e, nil
@@ -611,13 +731,6 @@ func splitFrontmatter(data []byte) (fm, body []byte) {
 
 func baseName(path string) string {
 	return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-}
-
-func fileModTime(path string) time.Time {
-	if info, err := os.Stat(path); err == nil {
-		return info.ModTime()
-	}
-	return time.Time{}
 }
 
 func firstNonEmpty(a, b string) string {

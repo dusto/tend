@@ -53,11 +53,13 @@ const resourceSampleInterval = 3 * time.Second
 // Server accepts connections on a listener and serves each over JSON-RPC. It is
 // safe for concurrent use; Shutdown is idempotent.
 type Server struct {
-	ln        net.Listener
-	epoch     string
-	validator *dispatch.Validator
-	store     *events.Store
-	log       *events.Log
+	ln         net.Listener
+	workerLn   net.Listener
+	workerPath string
+	epoch      string
+	validator  *dispatch.Validator
+	store      *events.Store
+	log        *events.Log
 
 	// Agent stack: shared across connections because sessions are workspace-bound
 	// and outlive any single client.
@@ -101,6 +103,9 @@ type Option func(*options)
 
 type options struct {
 	acp                *acp.Config
+	runner             acp.Runner
+	workerLn           net.Listener
+	workerPath         string
 	taskFactory        tasks.Factory
 	memoryFactory      memory.Factory
 	retention          uint64
@@ -110,6 +115,22 @@ type options struct {
 // WithACPConfig sets the ACP provider config the daemon spawns from (default:
 // acp.DefaultConfig).
 func WithACPConfig(c *acp.Config) Option { return func(o *options) { o.acp = c } }
+
+// WithRunner sets the Runner used by the ACP process pool to spawn provider
+// processes (default: acp.NewMultiRunner, which routes SandboxNone to
+// acp.LocalRunner).
+func WithRunner(r acp.Runner) Option { return func(o *options) { o.runner = r } }
+
+// WithWorkerListener installs an additional listener for the scoped worker Unix
+// socket (worker.sock). Connections accepted on ln are served through a
+// restricted worker Mux exposing only agent/MCP-facing methods, and spawned MCP
+// bridges are pointed at path (defaulting to ln.Addr().String() when empty).
+func WithWorkerListener(ln net.Listener, path string) Option {
+	return func(o *options) {
+		o.workerLn = ln
+		o.workerPath = path
+	}
+}
 
 // WithTaskFactory sets the per-workspace task provider factory (default: an
 // in-memory fake provider).
@@ -139,6 +160,7 @@ func WithExtraReadableRoots(roots []string) Option {
 func New(ln net.Listener, logPath string, opts ...Option) (*Server, error) {
 	o := options{
 		acp:           acp.DefaultConfig(),
+		runner:        acp.NewMultiRunner(),
 		taskFactory:   func(ws api.WorkspaceID) tasks.Provider { return tasks.NewFake(ws) },
 		memoryFactory: memory.InRepoFactory,
 		retention:     events.DefaultRetention,
@@ -146,20 +168,28 @@ func New(ln net.Listener, logPath string, opts ...Option) (*Server, error) {
 	for _, opt := range opts {
 		opt(&o)
 	}
+	if o.runner == nil {
+		o.runner = acp.NewMultiRunner()
+	}
+	if o.workerLn != nil && o.workerPath == "" {
+		o.workerPath = o.workerLn.Addr().String()
+	}
 
 	log, err := events.OpenLog(logPath)
 	if err != nil {
 		return nil, err
 	}
 	s := &Server{
-		ln:        ln,
-		epoch:     rpc.NewEpoch(),
-		validator: newValidator(),
-		store:     events.NewStore(log),
-		log:       log,
-		sessions:  session.NewRegistry(),
-		clients:   client.NewRegistry(),
-		conns:     make(map[*rpc.Conn]struct{}),
+		ln:         ln,
+		workerLn:   o.workerLn,
+		workerPath: o.workerPath,
+		epoch:      rpc.NewEpoch(),
+		validator:  newValidator(),
+		store:      events.NewStore(log),
+		log:        log,
+		sessions:   session.NewRegistry(),
+		clients:    client.NewRegistry(),
+		conns:      make(map[*rpc.Conn]struct{}),
 	}
 	s.store.SetRetention(o.retention)
 	s.binder = editor.NewBinder(s.sessions, s.clients)
@@ -231,13 +261,25 @@ func New(ln net.Listener, logPath string, opts ...Option) (*Server, error) {
 		s.store)
 	// Providers configured with concurrent_turns share processes across sessions
 	// and overlap their turns; the rest get a process per session (up to Max) so
-	// their turns run in parallel. A nil config has no concurrent providers.
-	s.pool = acp.NewPool(spawnProvider(o.acp, handler), s.store, acp.Options{
+	// their turns run in parallel. Sandboxed providers are also partitioned by
+	// worktree root so a process confined to one worktree is never reused for
+	// another. A nil config has no concurrent or sandboxed providers.
+	s.pool = acp.NewPool(spawnProvider(o.acp, o.runner, s.workerPath, handler), s.store, acp.Options{
 		Max:             maxProcsPerProvider,
 		ConcurrentTurns: o.acp.ConcurrentTurnsFor,
+		PartitionByWorktree: func(id api.ProviderID) bool {
+			if o.acp == nil {
+				return false
+			}
+			prov, ok := o.acp.Provider(string(id))
+			return ok && prov.EffectiveSandbox() != acp.SandboxNone
+		},
 	})
 	s.acpMgr = acp.NewManager(s.pool)
 	s.agent = agent.NewService(s.sessions, s.acpMgr, norm)
+	if s.workerPath != "" {
+		s.agent.SetBridgeSocket(s.workerPath)
+	}
 	s.provider = provider.NewService(o.acp, s.pool)
 	// Periodically sample each session's agent-process CPU/RSS off the hot path,
 	// storing the latest on the session for session.list to report.
@@ -263,6 +305,12 @@ func New(ln net.Listener, logPath string, opts ...Option) (*Server, error) {
 	}
 
 	if _, _, err := s.newMux(); err != nil {
+		s.resources.Close()
+		_ = log.Close()
+		_ = s.pool.Close()
+		return nil, err
+	}
+	if _, err := s.newWorkerMux(); err != nil {
 		s.resources.Close()
 		_ = log.Close()
 		_ = s.pool.Close()
@@ -309,10 +357,11 @@ func buildSummarizer(cfg *acp.Config) summarize.Summarizer {
 	return sum
 }
 
-// spawnProvider returns the pool's SpawnFunc: it launches the configured provider
-// for a key and runs the ACP initialize handshake, installing h as the inbound
-// handler so the agent's session/update notifications are normalized to events.
-func spawnProvider(cfg *acp.Config, h rpc.Handler) acp.SpawnFunc {
+// spawnProvider returns the pool's SpawnFunc: it resolves the configured
+// provider for a key and delegates launch + ACP initialize to runner,
+// installing h as the inbound handler so the agent's session/update
+// notifications are normalized to events.
+func spawnProvider(cfg *acp.Config, runner acp.Runner, workerSocket string, h rpc.Handler) acp.SpawnFunc {
 	return func(ctx context.Context, key acp.Key) (acp.Process, error) {
 		prov, ok := cfg.Provider(string(key.Provider))
 		if !ok || !prov.Enabled {
@@ -323,12 +372,24 @@ func spawnProvider(cfg *acp.Config, h rpc.Handler) acp.SpawnFunc {
 		// fallback when no root was supplied.
 		root := acp.WorktreeRootFromContext(ctx)
 		if root == "" {
+			root = key.WorktreeRoot
+		}
+		if root == "" {
 			root = string(key.Workspace)
 		}
-		cmd := prov.LaunchCommand(root)
-		cl, _, err := acp.SpawnAndInitialize(ctx, cmd, initializeParams(), h)
+		cl, err := runner.Spawn(ctx, acp.SpawnRequest{
+			Key:          key,
+			Provider:     prov,
+			WorktreeRoot: root,
+			WorkerSocket: workerSocket,
+			InitParams:   initializeParams(),
+			Handler:      h,
+		})
 		if err != nil {
 			return nil, err
+		}
+		if cl == nil {
+			return nil, fmt.Errorf("daemon: runner returned nil client for provider %q", key.Provider)
 		}
 		return cl, nil
 	}
@@ -449,46 +510,81 @@ func (s *Server) newMux() (*dispatch.Mux, func(), error) {
 // Epoch returns the daemon's process epoch.
 func (s *Server) Epoch() string { return s.epoch }
 
+// WorkerSocketPath returns the path of the scoped worker Unix socket when a
+// worker listener is configured, or "" otherwise.
+func (s *Server) WorkerSocketPath() string { return s.workerPath }
+
 // EventStore returns the daemon's event store. It is exposed primarily for tests
 // and administration (for example to drive compaction).
 func (s *Server) EventStore() *events.Store { return s.store }
 
-// Serve accepts connections until the listener is closed (for example by
-// Shutdown), serving each as a JSON-RPC peer. It returns nil on a clean
-// shutdown and the accept error otherwise.
+// Serve accepts connections on the main listener (and the scoped worker
+// listener, when configured) until closed (for example by Shutdown), serving
+// each as a JSON-RPC peer. It returns nil on a clean shutdown and the first
+// accept error otherwise.
 func (s *Server) Serve() error {
+	mainBuild := func() (rpc.Handler, func(), error) {
+		return s.newMux()
+	}
+	if s.workerLn == nil {
+		return s.serveListener(s.ln, "main", mainBuild)
+	}
+	workerBuild := func() (rpc.Handler, func(), error) {
+		h, err := s.newWorkerMux()
+		return h, func() {}, err
+	}
+
+	errCh := make(chan error, 2)
+	go func() { errCh <- s.serveListener(s.ln, "main", mainBuild) }()
+	go func() { errCh <- s.serveListener(s.workerLn, "worker", workerBuild) }()
+
+	err1 := <-errCh
+	if err1 != nil && !s.isClosed() {
+		// Unblock the sibling accept loop so Serve does not leak a goroutine on
+		// unexpected listener failure.
+		_ = s.ln.Close()
+		_ = s.workerLn.Close()
+	}
+	err2 := <-errCh
+	if err1 != nil {
+		return err1
+	}
+	return err2
+}
+
+func (s *Server) serveListener(ln net.Listener, role string, build func() (rpc.Handler, func(), error)) error {
 	for {
-		nc, err := s.ln.Accept()
+		nc, err := ln.Accept()
 		if err != nil {
 			if s.isClosed() {
 				return nil
 			}
 			return err
 		}
-		mux, cleanup, err := s.newMux()
+		handler, cleanup, err := build()
 		if err != nil {
 			_ = nc.Close()
 			return err // deterministic registration failure
 		}
-		c := rpc.NewConn(nc, mux)
+		c := rpc.NewConn(nc, handler)
 		if !s.add(c) {
 			cleanup()
 			_ = c.Close()
 			return nil
 		}
-		slog.Debug("connection accepted")
+		slog.Debug("connection accepted", "listener", role)
 		go func() {
 			defer s.wg.Done()
 			<-c.Done()
 			cleanup()
 			s.remove(c)
-			slog.Debug("connection closed")
+			slog.Debug("connection closed", "listener", role)
 		}()
 	}
 }
 
-// Shutdown stops accepting, closes the listener and every open connection, and
-// waits for their serving goroutines to finish. It is idempotent.
+// Shutdown stops accepting, closes the listener(s) and every open connection,
+// and waits for their serving goroutines to finish. It is idempotent.
 func (s *Server) Shutdown() {
 	s.mu.Lock()
 	if s.closed {
@@ -497,6 +593,9 @@ func (s *Server) Shutdown() {
 	}
 	s.closed = true
 	_ = s.ln.Close()
+	if s.workerLn != nil {
+		_ = s.workerLn.Close()
+	}
 	conns := make([]*rpc.Conn, 0, len(s.conns))
 	for c := range s.conns {
 		conns = append(conns, c)

@@ -224,13 +224,16 @@ func (m *Manager) PID(id api.SessionID) (int, bool) {
 // and registers it so the process is not evicted while it hosts sessions.
 func (m *Manager) Open(ctx context.Context, key Key, params NewSessionParams) (*Session, error) {
 	// The placement credits the process with this session up front, so it is
-	// never evicted mid-open; every failure below must undo that credit.
+	// never evicted mid-open; every failure below must undo that credit. Use
+	// lease.Key() so worktree-partitioned pools track the session under the
+	// exact partitioned key.
 	lease, err := m.pool.AcquireForNewSession(ctx, key)
 	if err != nil {
 		return nil, err
 	}
+	resolvedKey := lease.Key()
 	abandon := func() {
-		m.pool.RemoveSession(key, lease.Process())
+		m.pool.RemoveSession(resolvedKey, lease.Process())
 		lease.Release()
 	}
 	client, ok := lease.Process().(*Client)
@@ -251,7 +254,7 @@ func (m *Manager) Open(ctx context.Context, key Key, params NewSessionParams) (*
 	}
 	lease.Release()
 
-	s := &Session{ID: api.SessionID(res.SessionID), key: key, client: client}
+	s := &Session{ID: api.SessionID(res.SessionID), key: resolvedKey, client: client}
 	if res.Modes != nil {
 		s.CurrentModeID = res.Modes.CurrentModeID
 		s.AvailableModes = toAPIModes(res.Modes.AvailableModes)
@@ -270,7 +273,7 @@ func (m *Manager) Open(ctx context.Context, key Key, params NewSessionParams) (*
 		m.mu.Unlock()
 		// Never clobber a live session: it would orphan that session's
 		// process credit and reroute its turns. Undo this placement's credit.
-		m.pool.RemoveSession(key, client)
+		m.pool.RemoveSession(resolvedKey, client)
 		return nil, fmt.Errorf("%w: %s", ErrDuplicateSession, s.ID)
 	}
 	m.sessions[s.ID] = s

@@ -110,6 +110,24 @@ func (s *Service) ResolveBridge(_ context.Context, p api.MCPResolveParams) (api.
 	return api.MCPResolveResult{SessionID: id}, nil
 }
 
-// daemonSocketPath is the socket the bridge dials back on. It is the daemon's
-// listen path (rpc.SocketPath), overridable in tests.
+// SetBridgeSocket sets the Unix socket path declared to spawned MCP bridges
+// (for example the daemon's scoped worker.sock). When empty (the default),
+// Start falls back to the main daemon socket path. Set once at daemon wiring,
+// before serving sessions.
+func (s *Service) SetBridgeSocket(path string) {
+	s.bridgeSocket = path
+}
+
+// bridgeSocketPath returns the socket path embedded in mcpServers declarations:
+// the configured worker socket when active, otherwise daemonSocketPath().
+func (s *Service) bridgeSocketPath() string {
+	if s.bridgeSocket != "" {
+		return s.bridgeSocket
+	}
+	return daemonSocketPath()
+}
+
+// daemonSocketPath is the socket the bridge dials back on when no worker socket
+// is configured. It is the daemon's main listen path (rpc.SocketPath),
+// overridable in tests.
 var daemonSocketPath = rpc.SocketPath

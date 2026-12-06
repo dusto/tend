@@ -9,8 +9,9 @@ import (
 // Registry is the daemon's set of live sessions, keyed by session id. It is safe
 // for concurrent use.
 type Registry struct {
-	mu       sync.Mutex
-	sessions map[api.SessionID]*Session
+	mu           sync.Mutex
+	nextInstance uint64
+	sessions     map[api.SessionID]*Session
 }
 
 // NewRegistry returns an empty Registry.
@@ -26,8 +27,10 @@ func (r *Registry) Create(id api.SessionID, providerID api.ProviderID, workspace
 	if _, dup := r.sessions[id]; dup {
 		panic("session: duplicate id " + string(id))
 	}
+	r.nextInstance++
 	s := &Session{
 		ID:           id,
+		InstanceID:   r.nextInstance,
 		ProviderID:   providerID,
 		WorkspaceID:  workspaceID,
 		Task:         task,

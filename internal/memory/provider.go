@@ -31,18 +31,19 @@ type Provider interface {
 type Factory func(api.WorkspaceID) Provider
 
 // InRepoFactory resolves each workspace to its in-tree memory directory
-// (<repo>/.tend/memory). It is the default backend; a config-driven factory (a
-// central memory repo, or per-repo rules like task sources) can replace it.
+// (<repo>/.tend/memory), anchored at <repo> so symlinked .tend or .tend/memory
+// components cannot escape the workspace repository.
 func InRepoFactory(ws api.WorkspaceID) Provider {
-	return NewFileProvider(ws, inRepoDir(ws))
+	return newAnchoredFileProvider(ws, inRepoRoot(ws), filepath.Join(".tend", "memory"))
 }
 
-// inRepoDir is the workspace repo's memory directory. The WorkspaceID is the
-// canonical common git dir, so a trailing ".git" names the worktree root.
-func inRepoDir(ws api.WorkspaceID) string {
+// inRepoRoot is the workspace repo root derived from WorkspaceID. The
+// WorkspaceID is the canonical common git dir, so a trailing ".git" names the
+// worktree root.
+func inRepoRoot(ws api.WorkspaceID) string {
 	p := strings.TrimPrefix(string(ws), "ephemeral:")
 	if filepath.Base(p) == ".git" {
 		p = filepath.Dir(p)
 	}
-	return filepath.Join(p, ".tend", "memory")
+	return p
 }

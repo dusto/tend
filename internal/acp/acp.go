@@ -147,10 +147,20 @@ func SpawnAndInitialize(ctx context.Context, c Command, params InitializeParams,
 	return cl, res, nil
 }
 
+// NewClient wraps an existing bidirectional ACP stream (for example a remote
+// runner transport adapter or an in-process pipe in tests) as a Client.
+// provider labels inbound frames when ACP wire tracing is enabled.
+func NewClient(rwc io.ReadWriteCloser, h rpc.Handler, provider string) *Client {
+	if provider == "" {
+		provider = "in-process"
+	}
+	return &Client{conn: newConn(rwc, h, provider)}
+}
+
 // newClient wraps an existing stdio stream as a Client, for tests that drive a
 // fake ACP peer in-process.
 func newClient(rwc io.ReadWriteCloser, h rpc.Handler) *Client {
-	return &Client{conn: newConn(rwc, h, "in-process")}
+	return NewClient(rwc, h, "in-process")
 }
 
 // Initialize performs the ACP initialize handshake, blocking until the agent

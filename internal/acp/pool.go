@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -55,10 +56,19 @@ type Emitter interface {
 	Publish(api.Event) (api.Event, error)
 }
 
-// Key identifies a process pool: one per {workspace, provider}.
+// Key identifies a process pool: one per {workspace, provider}, plus
+// WorktreeRoot when a sandboxed provider isolates each process to one worktree.
 type Key struct {
-	Workspace api.WorkspaceID
-	Provider  api.ProviderID
+	Workspace    api.WorkspaceID
+	Provider     api.ProviderID
+	WorktreeRoot string
+}
+
+func (k Key) matches(filter Key) bool {
+	if k.Workspace != filter.Workspace || k.Provider != filter.Provider {
+		return false
+	}
+	return filter.WorktreeRoot == "" || k.WorktreeRoot == filter.WorktreeRoot
 }
 
 // Options configures a Pool.
@@ -78,6 +88,11 @@ type Options struct {
 	// parallel. When true, sessions are packed onto existing processes and
 	// their turns overlap on the shared process.
 	ConcurrentTurns func(api.ProviderID) bool
+	// PartitionByWorktree, when non-nil and returning true for a provider,
+	// includes the session's worktree root in the pool key so a sandboxed
+	// process confined to worktree A is never reused for linked worktree B.
+	// Local providers (returning false) keep workspace-level reuse.
+	PartitionByWorktree func(api.ProviderID) bool
 }
 
 // Pool keeps long-lived ACP processes per {workspace, provider} and schedules
@@ -90,12 +105,13 @@ type Options struct {
 // crashed process is removed, every in-flight turn on it is failed, and
 // stop/error events are emitted. A Pool is safe for concurrent use.
 type Pool struct {
-	spawn      SpawnFunc
-	emit       Emitter
-	max        int
-	ttl        time.Duration
-	now        func() time.Time
-	concurrent func(api.ProviderID) bool
+	spawn               SpawnFunc
+	emit                Emitter
+	max                 int
+	ttl                 time.Duration
+	now                 func() time.Time
+	concurrent          func(api.ProviderID) bool
+	partitionByWorktree func(api.ProviderID) bool
 
 	mu     sync.Mutex
 	pools  map[Key]*keyPool
@@ -176,14 +192,15 @@ func NewPool(spawn SpawnFunc, emit Emitter, opts Options) *Pool {
 		concurrent = func(api.ProviderID) bool { return false }
 	}
 	p := &Pool{
-		spawn:      spawn,
-		emit:       emit,
-		max:        max,
-		ttl:        opts.IdleTTL,
-		now:        now,
-		concurrent: concurrent,
-		pools:      make(map[Key]*keyPool),
-		janitorD:   make(chan struct{}),
+		spawn:               spawn,
+		emit:                emit,
+		max:                 max,
+		ttl:                 opts.IdleTTL,
+		now:                 now,
+		concurrent:          concurrent,
+		partitionByWorktree: opts.PartitionByWorktree,
+		pools:               make(map[Key]*keyPool),
+		janitorD:            make(chan struct{}),
 	}
 	if p.ttl > 0 {
 		go p.janitor()
@@ -205,16 +222,34 @@ type Lease struct {
 // Process returns the leased process.
 func (l *Lease) Process() Process { return l.e.proc }
 
+// Key returns the resolved pool key (including WorktreeRoot when partitioned)
+// under which this process is tracked.
+func (l *Lease) Key() Key { return l.key }
+
 // Done closes if the underlying process leaves the pool before Release.
 func (l *Lease) Done() <-chan struct{} { return l.e.dead }
 
 // Release returns the process to the pool. It is idempotent.
 func (l *Lease) Release() { l.once.Do(func() { l.pool.release(l.key, l.e, l.sessionID) }) }
 
+// resolveKey normalizes key and attaches the context's worktree root when the
+// pool partitions this provider by worktree.
+func (p *Pool) resolveKey(ctx context.Context, key Key) Key {
+	if key.WorktreeRoot == "" && p.partitionByWorktree != nil && p.partitionByWorktree(key.Provider) {
+		if root := WorktreeRootFromContext(ctx); root != "" {
+			key.WorktreeRoot = filepath.Clean(root)
+		}
+	} else if key.WorktreeRoot != "" {
+		key.WorktreeRoot = filepath.Clean(key.WorktreeRoot)
+	}
+	return key
+}
+
 // Acquire obtains a process for a turn on behalf of sessionID, reusing an idle
 // process for key, spawning another up to Max, or blocking until one frees or
 // ctx is done.
 func (p *Pool) Acquire(ctx context.Context, key Key, sessionID api.SessionID) (*Lease, error) {
+	key = p.resolveKey(ctx, key)
 	for {
 		p.mu.Lock()
 		if p.closed {
@@ -269,6 +304,7 @@ func (p *Pool) Acquire(ctx context.Context, key Key, sessionID api.SessionID) (*
 // it before session/new returns. A caller whose session/new fails must undo the
 // credit with RemoveSession before releasing the lease.
 func (p *Pool) AcquireForNewSession(ctx context.Context, key Key) (*Lease, error) {
+	key = p.resolveKey(ctx, key)
 	concurrent := p.concurrent(key.Provider)
 	for {
 		p.mu.Lock()
@@ -411,18 +447,24 @@ func (p *Pool) adjustSessions(key Key, proc Process, delta int) {
 }
 
 // RunningFor reports how many live processes the pool holds for key (excluding
-// ones that have left or are being intentionally retired).
+// ones that have left or are being intentionally retired). When
+// key.WorktreeRoot is empty, it sums across all worktree-partitioned pools for
+// {key.Workspace, key.Provider}.
 func (p *Pool) RunningFor(key Key) int {
+	if key.WorktreeRoot != "" {
+		key.WorktreeRoot = filepath.Clean(key.WorktreeRoot)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	kp := p.pools[key]
-	if kp == nil {
-		return 0
-	}
 	n := 0
-	for _, e := range kp.procs {
-		if e.live() {
-			n++
+	for k, kp := range p.pools {
+		if !k.matches(key) {
+			continue
+		}
+		for _, e := range kp.procs {
+			if e.live() {
+				n++
+			}
 		}
 	}
 	return n
@@ -431,11 +473,21 @@ func (p *Pool) RunningFor(key Key) int {
 // Seen reports whether the pool has ever held a process pool for key — that is,
 // whether the daemon has tried to run the provider for the workspace (even if
 // none is live now). It distinguishes a provider that stopped from one that was
-// never started, and never creates a pool as a side effect.
+// never started, and never creates a pool as a side effect. When
+// key.WorktreeRoot is empty, any worktree-partitioned pool for the workspace
+// and provider matches.
 func (p *Pool) Seen(key Key) bool {
+	if key.WorktreeRoot != "" {
+		key.WorktreeRoot = filepath.Clean(key.WorktreeRoot)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.pools[key] != nil
+	for k := range p.pools {
+		if k.matches(key) {
+			return true
+		}
+	}
+	return false
 }
 
 // Start warms key: it ensures the pool holds at least one process for it,
@@ -443,6 +495,7 @@ func (p *Pool) Seen(key Key) bool {
 // when a process — busy, idle, or still spawning — already exists. Use it to
 // pre-spawn a provider rather than waiting for the first turn to spawn it lazily.
 func (p *Pool) Start(ctx context.Context, key Key) error {
+	key = p.resolveKey(ctx, key)
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -467,11 +520,19 @@ func (p *Pool) Start(ctx context.Context, key Key) error {
 // StopKey terminates every live process the pool holds for key and returns the
 // count it closed. The processes leave the pool through the normal exit path, so
 // each emits provider_stopped (and fails any in-flight turn with agent_error) —
-// stopping a provider is observed exactly like it crashing.
+// stopping a provider is observed exactly like it crashing. When
+// key.WorktreeRoot is empty, it stops processes across all worktrees for
+// {key.Workspace, key.Provider}.
 func (p *Pool) StopKey(key Key) int {
+	if key.WorktreeRoot != "" {
+		key.WorktreeRoot = filepath.Clean(key.WorktreeRoot)
+	}
 	p.mu.Lock()
 	var procs []Process
-	if kp := p.pools[key]; kp != nil {
+	for k, kp := range p.pools {
+		if !k.matches(key) {
+			continue
+		}
 		for _, e := range kp.procs {
 			if e.live() {
 				procs = append(procs, e.proc)

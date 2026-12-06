@@ -546,3 +546,112 @@ func TestFileProviderEntriesCarryWorkspace(t *testing.T) {
 		t.Errorf("workspace = %q, want ws-9", e.WorkspaceID)
 	}
 }
+
+func TestFileProviderConfinesSymlinks(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("symlinked md file cannot read or write outside root", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		outsideFile := filepath.Join(outsideDir, "secret.md")
+		const original = "---\nid: secret\ntitle: Top Secret\n---\nsecret token value\n"
+		if err := os.WriteFile(outsideFile, []byte(original), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		memDir := t.TempDir()
+		if err := os.Symlink(outsideFile, filepath.Join(memDir, "secret.md")); err != nil {
+			t.Fatal(err)
+		}
+		writeMemory(t, memDir, "legit.md", "---\nid: legit\ntitle: Legit\n---\nnormal note\n")
+
+		p := NewFileProvider("ws-1", memDir)
+		if _, err := p.Get(ctx, "secret"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("Get(symlinked secret) = %v, want ErrNotFound", err)
+		}
+		hits, err := p.Search(ctx, "secret", "", 10)
+		if err != nil {
+			t.Fatalf("Search: %v", err)
+		}
+		if len(hits) != 0 {
+			t.Fatalf("Search leaked symlinked file: %+v", hits)
+		}
+		// Legitimate sibling file is still readable.
+		if _, err := p.Get(ctx, "legit"); err != nil {
+			t.Fatalf("Get(legit): %v", err)
+		}
+
+		// Writing to the same id refuses to follow/overwrite the symlink target.
+		if _, err := p.Write(ctx, api.MemoryWriteParams{ID: "secret", Title: "Pwn", Text: "overwritten"}); err == nil {
+			t.Fatal("Write to symlinked .md succeeded, want error")
+		}
+		data, err := os.ReadFile(outsideFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != original {
+			t.Fatalf("outside file was modified via symlink: %q", string(data))
+		}
+	})
+
+	t.Run("symlinked subdir inside memory dir is not traversed", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		writeMemory(t, outsideDir, "escaped.md", "---\nid: escaped\ntitle: Escaped\n---\noutside secret\n")
+
+		memDir := t.TempDir()
+		if err := os.Symlink(outsideDir, filepath.Join(memDir, "sub")); err != nil {
+			t.Fatal(err)
+		}
+
+		p := NewFileProvider("ws-1", memDir)
+		if _, err := p.Get(ctx, "escaped"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("Get(escaped via symlinked subdir) = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("symlinked store directory refused on read and write", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		writeMemory(t, outsideDir, "outside.md", "---\nid: outside\n---\nsecret\n")
+
+		parent := t.TempDir()
+		linkDir := filepath.Join(parent, "memory-link")
+		if err := os.Symlink(outsideDir, linkDir); err != nil {
+			t.Fatal(err)
+		}
+
+		p := NewFileProvider("ws-1", linkDir)
+		if _, err := p.Get(ctx, "outside"); err == nil {
+			t.Fatal("Get on symlinked store dir succeeded, want error")
+		}
+		if _, err := p.Write(ctx, api.MemoryWriteParams{ID: "escape", Text: "bad"}); err == nil {
+			t.Fatal("Write on symlinked store dir succeeded, want error")
+		}
+		if _, err := os.Stat(filepath.Join(outsideDir, "escape.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("escape.md should not exist in outside dir, stat err = %v", err)
+		}
+	})
+
+	t.Run("in-repo symlinked .tend parent dir refused by os.OpenRoot", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		outsideMem := filepath.Join(outsideDir, "memory")
+		if err := os.MkdirAll(outsideMem, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeMemory(t, outsideMem, "outside.md", "---\nid: outside\n---\nsecret\n")
+
+		repo := t.TempDir()
+		if err := os.Symlink(outsideDir, filepath.Join(repo, ".tend")); err != nil {
+			t.Fatal(err)
+		}
+
+		p := InRepoFactory(api.WorkspaceID(repo))
+		if _, err := p.Get(ctx, "outside"); err == nil {
+			t.Fatal("InRepoFactory Get followed symlinked .tend outside repo, want error")
+		}
+		if _, err := p.Write(ctx, api.MemoryWriteParams{ID: "escape", Text: "bad"}); err == nil {
+			t.Fatal("InRepoFactory Write followed symlinked .tend outside repo, want error")
+		}
+		if _, err := os.Stat(filepath.Join(outsideDir, "memory", "escape.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("escape.md should not exist in outside dir, stat err = %v", err)
+		}
+	})
+}

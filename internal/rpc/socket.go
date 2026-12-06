@@ -17,20 +17,33 @@ import (
 // socket. A second daemon should treat this as "defer to the running instance".
 var ErrDaemonRunning = errors.New("rpc: a tend daemon is already listening on the socket")
 
+func runtimeDir() string {
+	if rt := os.Getenv("XDG_RUNTIME_DIR"); rt != "" {
+		return filepath.Join(rt, "tend")
+	}
+	return filepath.Join(os.TempDir(), fmt.Sprintf("tend-%d", os.Getuid()))
+}
+
 // SocketPath returns the daemon's Unix socket path: $XDG_RUNTIME_DIR/tend/tend.sock,
 // falling back to <tmp>/tend-<uid>/tend.sock when XDG_RUNTIME_DIR is unset.
 func SocketPath() string {
-	if rt := os.Getenv("XDG_RUNTIME_DIR"); rt != "" {
-		return filepath.Join(rt, "tend", "tend.sock")
-	}
-	return filepath.Join(os.TempDir(), fmt.Sprintf("tend-%d", os.Getuid()), "tend.sock")
+	return filepath.Join(runtimeDir(), "tend.sock")
 }
 
-// Listen prepares and listens on the Unix socket at path. It ensures the parent
-// directory exists with 0700 perms, is owned by the current user, and is not a
-// symlink; reclaims a stale socket only when it is owned by the current user and
-// no live daemon answers; refuses to clobber a live socket (ErrDaemonRunning) or
-// any non-socket file; and sets the socket file mode to 0600.
+// WorkerSocketPath returns the daemon's scoped worker Unix socket path for
+// agent/MCP bridges: $XDG_RUNTIME_DIR/tend/worker.sock, falling back to
+// <tmp>/tend-<uid>/worker.sock when XDG_RUNTIME_DIR is unset.
+func WorkerSocketPath() string {
+	return filepath.Join(runtimeDir(), "worker.sock")
+}
+
+// Listen prepares and listens on the Unix socket at path. It creates a missing
+// parent directory with 0700 perms, verifies an existing parent directory is
+// owned by the current user, is not a symlink, and has no group/other access
+// bits (refusing rather than mutating permissions on pre-existing shared dirs),
+// reclaims a stale socket only when it is owned by the current user and no live
+// daemon answers, refuses to clobber a live socket (ErrDaemonRunning) or any
+// non-socket file, and sets the socket file mode to 0600.
 func Listen(path string) (net.Listener, error) {
 	if err := ensureRuntimeDir(filepath.Dir(path)); err != nil {
 		return nil, err
@@ -50,7 +63,17 @@ func Listen(path string) (net.Listener, error) {
 }
 
 func ensureRuntimeDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir = filepath.Clean(dir)
+	parent := filepath.Dir(dir)
+	if parent != dir {
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			return err
+		}
+	}
+	// Create the final runtime directory exclusively with 0700. If it already
+	// exists (including a concurrent race), do not chmod it — validate it below
+	// as an existing directory so a shared or raced path is never mutated.
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	fi, err := os.Lstat(dir)
@@ -60,13 +83,14 @@ func ensureRuntimeDir(dir string) error {
 	if fi.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("rpc: runtime dir %s is a symlink; refusing", dir)
 	}
+	if !fi.IsDir() {
+		return fmt.Errorf("rpc: runtime dir %s is not a directory; refusing", dir)
+	}
 	if err := checkOwnedByUser(fi, dir); err != nil {
 		return err
 	}
-	if fi.Mode().Perm() != 0o700 {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return err
-		}
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+		return fmt.Errorf("rpc: runtime dir %s has insecure permissions %04o (group/other access); refusing", dir, perm)
 	}
 	return nil
 }

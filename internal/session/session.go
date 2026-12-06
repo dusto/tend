@@ -20,7 +20,11 @@ type Pending struct {
 
 // Session is the daemon's authoritative state for one agent session.
 type Session struct {
-	ID         api.SessionID
+	ID api.SessionID
+	// InstanceID is a daemon-assigned monotonic id unique to this live session
+	// instance. It distinguishes a restarted session even if a provider reuses
+	// the same SessionID across stop/start.
+	InstanceID uint64
 	ProviderID api.ProviderID
 	// WorkspaceID is the session's workspace (the ACP pool key + list filter),
 	// set independently of Task so a task-less session still belongs to a
