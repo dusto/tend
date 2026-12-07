@@ -9,6 +9,15 @@
     },
     "prompt_capable": {
       "type": "boolean"
+    },
+    "surfaces": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "workspace_id": {
+      "type": "string"
     }
   },
   "additionalProperties": false,

@@ -36,8 +36,10 @@ const (
 	// open_buffer MCP tool — additive); 0.31.0 added collab.open/close/status/
 	// set_mode/sync_anchors/write_section/resolve_proposal/post_comment/
 	// set_status (the live multi-agent document coordinator; backs the doc_* MCP
-	// tools — additive).
-	PluginToDaemonVersion = "0.31.0"
+	// tools — additive); 0.32.0 added client.register's optional surfaces +
+	// workspace_id and the result's active_surfaces (which UI surfaces a client
+	// owns, so peers avoid duplicate presentation — additive).
+	PluginToDaemonVersion = "0.32.0"
 	// 0.2.0 added editor.open + editor.diff; 0.3.0 added editor.diagnostics; 0.4.0
 	// added editor.symbols/definition/references/hover (LSP navigation reverse
 	// methods); 0.5.0 added editor.code_actions; 0.6.0 added editor.patch_buffer
@@ -84,7 +86,9 @@ const (
 	// collab_agent_status, collab_proposal_created, collab_proposal_resolved,
 	// collab_section_applied, and collab_comment_added events (live multi-agent
 	// document collaboration) — additive: they arrive only on a doc stream a
-	// client explicitly subscribes to.
+	// client explicitly subscribes to; 1.6.0 added the client_surfaces_updated
+	// workspace event (the set of UI surfaces owned by live clients changed) —
+	// additive, ignorable by a client that does not coordinate surfaces.
 	//
 	// This is a BREAKING (major) bump, not a minor one. Removing approvals from
 	// the session stream / prompt.raise silently strips live approval delivery
@@ -94,7 +98,7 @@ const (
 	// instead of losing prompts silently — the house rule is reject-at-handshake,
 	// not degrade-in-place. A client is compatible again once it subscribes to the
 	// workspace stream and pins daemon_to_client >= 1.0.0.
-	DaemonToClientVersion = "1.5.0"
+	DaemonToClientVersion = "1.6.0"
 )
 
 // Versions reports the contract version of each method set.

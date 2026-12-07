@@ -3,6 +3,18 @@
   "properties": {
     "client_id": {
       "type": "string"
+    },
+    "active_surfaces": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "type": "object"
+    },
+    "active_surfaces_seq": {
+      "type": "integer"
     }
   },
   "additionalProperties": false,

@@ -73,6 +73,9 @@ func (s *Store) HighWater(streamID api.StreamID) uint64 {
 	return s.log.HighWater(streamID)
 }
 
+// WorkspaceIDs returns the workspaces that have a workspace stream.
+func (s *Store) WorkspaceIDs() []api.WorkspaceID { return s.log.WorkspaceIDs() }
+
 // CompactableRange returns the widest range [from, to] of streamID that may be
 // compacted right now: it begins after the already-compacted prefix and ends at
 // the retention boundary, so the most-recent retention records stay uncompacted

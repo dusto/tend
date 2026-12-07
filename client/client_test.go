@@ -47,7 +47,15 @@ func fakeDaemon(t *testing.T) (sock string, registered <-chan api.ClientRegister
 					rev <- c.Call(context.Background(), "editor.current_buffer", api.EditorCurrentBufferParams{}, &res)
 				}()
 			}
-			return api.ClientRegisterResult{}, nil
+			// Echo declared surfaces back as the active snapshot.
+			res := api.ClientRegisterResult{ClientID: p.ClientID}
+			for _, name := range p.Surfaces {
+				if res.ActiveSurfaces == nil {
+					res.ActiveSurfaces = map[string][]string{}
+				}
+				res.ActiveSurfaces[name] = []string{string(p.ClientID)}
+			}
+			return res, nil
 		}); err != nil {
 		t.Fatalf("register handler: %v", err)
 	}
@@ -119,6 +127,44 @@ func TestDialRegistersThenCalls(t *testing.T) {
 	}
 	if res.Sessions == nil {
 		t.Error("expected a non-nil (empty) session list")
+	}
+}
+
+func TestDialPassesSurfacesAndExposesSnapshot(t *testing.T) {
+	sock, registered, _ := fakeDaemon(t)
+
+	conn, err := client.Dial(testCtx(t), client.Options{
+		Socket:      sock,
+		ClientID:    "tend-approvals",
+		Surfaces:    []string{api.SurfaceApprovals},
+		WorkspaceID: "ws1",
+	})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	got := <-registered
+	if len(got.Surfaces) != 1 || got.Surfaces[0] != api.SurfaceApprovals || got.WorkspaceID != "ws1" {
+		t.Errorf("register params = %+v", got)
+	}
+	if ids := conn.ActiveSurfaces()[api.SurfaceApprovals]; len(ids) != 1 || ids[0] != "tend-approvals" {
+		t.Errorf("ActiveSurfaces = %v", conn.ActiveSurfaces())
+	}
+}
+
+func TestDialWithoutSurfacesHasNoSnapshot(t *testing.T) {
+	sock, registered, _ := fakeDaemon(t)
+	conn, err := client.Dial(testCtx(t), client.Options{Socket: sock, ClientID: "tend-cli"})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if got := <-registered; len(got.Surfaces) != 0 || got.WorkspaceID != "" {
+		t.Errorf("register params = %+v", got)
+	}
+	if conn.ActiveSurfaces() != nil {
+		t.Errorf("ActiveSurfaces = %v, want nil", conn.ActiveSurfaces())
 	}
 }
 

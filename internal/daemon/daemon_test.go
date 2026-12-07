@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -476,6 +477,79 @@ func TestClientRegisterAndDisconnect(t *testing.T) {
 			t.Fatal("client identity not removed after disconnect")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestClientSurfacesEndToEnd registers a surface-owning client over a real
+// socket, checks a second client sees it in active_surfaces and on the workspace
+// stream, and that the owner's disconnect is announced as an empty snapshot.
+func TestClientSurfacesEndToEnd(t *testing.T) {
+	srv, path := newServer(t)
+	go func() { _ = srv.Serve() }()
+	t.Cleanup(srv.Shutdown)
+
+	panel := dial(t, path)
+	var res api.ClientRegisterResult
+	if err := panel.Call(testCtx(t), "client.register", api.ClientRegisterParams{
+		ClientID: "kitty-approvals", Role: api.RoleObserver, PromptCapable: true,
+		Surfaces: []string{"approvals"}, WorkspaceID: "ws1",
+	}, &res); err != nil {
+		t.Fatalf("panel register: %v", err)
+	}
+
+	nvim := dial(t, path)
+	var nres api.ClientRegisterResult
+	if err := nvim.Call(testCtx(t), "client.register", api.ClientRegisterParams{
+		ClientID: "nvim", Role: api.RoleEditor, WorkspaceID: "ws1",
+	}, &nres); err != nil {
+		t.Fatalf("nvim register: %v", err)
+	}
+	if want := map[string][]string{"approvals": {"kitty-approvals"}}; !reflect.DeepEqual(nres.ActiveSurfaces, want) {
+		t.Fatalf("active_surfaces = %v, want %v", nres.ActiveSurfaces, want)
+	}
+
+	// A client that omits surfaces and workspace registers as before.
+	legacy := dial(t, path)
+	var lres api.ClientRegisterResult
+	if err := legacy.Call(testCtx(t), "client.register", api.ClientRegisterParams{ClientID: "old", Role: api.RoleObserver}, &lres); err != nil {
+		t.Fatalf("legacy register: %v", err)
+	}
+	if lres.ActiveSurfaces != nil {
+		t.Errorf("legacy active_surfaces = %v", lres.ActiveSurfaces)
+	}
+
+	surfaceEvents := func() []map[string][]string {
+		evs, _, err := srv.EventStore().Read(api.WorkspaceStream("ws1"), 0, 100)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		var out []map[string][]string
+		for _, ev := range evs {
+			if ev.Type != api.EventTypeClientSurfacesUpdated {
+				continue
+			}
+			var p api.ClientSurfacesUpdatedPayload
+			if err := json.Unmarshal(ev.Payload, &p); err != nil {
+				t.Fatalf("payload: %v", err)
+			}
+			out = append(out, p.Surfaces)
+		}
+		return out
+	}
+	if got := surfaceEvents(); len(got) != 1 {
+		t.Fatalf("events after register = %v, want 1", got)
+	}
+
+	_ = panel.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for len(surfaceEvents()) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("no client_surfaces_updated after owner disconnect")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if last := surfaceEvents()[1]; len(last) != 0 {
+		t.Errorf("snapshot after disconnect = %v, want empty", last)
 	}
 }
 

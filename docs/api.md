@@ -207,6 +207,8 @@ Schemas live under `schemas/` (`methods/<name>.params.json` / `.result.json`, `e
   - Payload: `ApprovalResolved`
 - **`artifact_written`** (`session` stream) — A file was written or edited through the editor tools and applied. Carries the change's unified diff and the new content, so a client can render the result inline — a diff of the change, or the content rendered by type (markdown, code, SVG, a mermaid diagram) — rather than only noting that a file changed. Content is omitted (truncated set) above a size cap, in which case read_buffer can fetch it.
   - Payload: `ArtifactWritten`
+- **`client_surfaces_updated`** (`workspace` stream) — The set of UI surfaces owned by live clients in the workspace changed (a client registered surfaces, re-registered, or disconnected). Carries the full current map of surface -> sorted owner client ids, so a client such as the editor can defer to an external panel and fall back when it goes away. Repo-wide: delivered on the workspace stream.
+  - Payload: `ClientSurfacesUpdatedPayload`
 - **`collab_agent_status`** (`doc` stream) — An agent's work state on a collaborative document section changed (queued/working/staged/needs_input/done/error), with its soft lease owner. Delivered on the document's doc stream.
   - Payload: `CollabAgentStatusEvent`
 - **`collab_comment_added`** (`doc` stream) — An agent posted a review comment on a document section. Delivered on the doc stream.

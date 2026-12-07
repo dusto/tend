@@ -117,10 +117,22 @@ var EventDefs = []EventDef{
 	{Type: "collab_proposal_resolved", Scope: ScopeDoc, Payload: CollabProposalResolvedEvent{}, Summary: "A pending proposal was accepted (and applied) or rejected (with optional feedback). Delivered on the doc stream."},
 	{Type: "collab_section_applied", Scope: ScopeDoc, Payload: CollabSectionAppliedEvent{}, Summary: "New section text landed in the live buffer (a direct/gated write or an accepted proposal); carries the section's new hash. Delivered on the doc stream."},
 	{Type: "collab_comment_added", Scope: ScopeDoc, Payload: CollabCommentEvent{}, Summary: "An agent posted a review comment on a document section. Delivered on the doc stream."},
+	{Type: "client_surfaces_updated", Scope: ScopeWorkspace, Payload: ClientSurfacesUpdatedPayload{}, Summary: "The set of UI surfaces owned by live clients in the workspace changed (a client registered surfaces, re-registered, or disconnected). Carries the full current map of surface -> sorted owner client ids, so a client such as the editor can defer to an external panel and fall back when it goes away. Repo-wide: delivered on the workspace stream."},
 	{Type: "summary", Scope: ScopeSession, Payload: ContextSummary{}, Summary: "A compaction record standing in for a range [from_seq,to_seq] of raw session turns: the condensed text a client renders in place of the collapsed turns. It is a kind=summary record (Event.summary carries the range), served on replay as a range replacement rather than appended live."},
 }
 
 // --- Event payloads (initial set) ---
+
+// EventTypeClientSurfacesUpdated is the type of the client_surfaces_updated event.
+const EventTypeClientSurfacesUpdated = "client_surfaces_updated"
+
+// ClientSurfacesUpdatedPayload is the payload of client_surfaces_updated: the complete
+// current surface ownership for the workspace, replacing any prior snapshot.
+type ClientSurfacesUpdatedPayload struct {
+	// Surfaces maps each active surface to the sorted ids of the live clients
+	// owning it. Empty when no client owns a surface.
+	Surfaces map[string][]string `json:"surfaces"`
+}
 
 // AgentMessageChunk is a streamed chunk of an agent message.
 type AgentMessageChunk struct {
