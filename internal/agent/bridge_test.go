@@ -170,3 +170,44 @@ func TestStartUsesPerProviderBridgeSocketResolver(t *testing.T) {
 		})
 	}
 }
+
+// A remote provider's bridge must launch the runner's tend command against the
+// runner's worker socket, not the daemon host's absolute BridgeCommand path.
+func TestStartUsesPerProviderBridgeCommandResolver(t *testing.T) {
+	mgr := &fakeManager{openID: "sess-1"}
+	svc, _ := newService(t, mgr)
+	svc.SetBridgeCommandResolver(func(id api.ProviderID) string {
+		if id == "remote" {
+			return "tend"
+		}
+		return ""
+	})
+	svc.SetBridgeSocketResolver(func(id api.ProviderID) string {
+		if id == "remote" {
+			return "/var/run/tend/w.sock"
+		}
+		return ""
+	})
+	if _, err := svc.Start(context.Background(), api.AgentStartParams{ProviderID: "remote", WorkspaceID: "ws1", WorktreeRoot: "/repo/wt"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	decl, _ := decodeBridgeDecl(t, mgr.openParams.MCPServers)
+	if decl.Command != "tend" {
+		t.Errorf("command = %q, want bare tend", decl.Command)
+	}
+	if i := slices.Index(decl.Args, "--socket"); i < 0 || decl.Args[i+1] != "/var/run/tend/w.sock" {
+		t.Errorf("args = %v", decl.Args)
+	}
+
+	// Providers without an override keep the host bridge command.
+	mgr2 := &fakeManager{openID: "sess-2"}
+	svc2, _ := newService(t, mgr2)
+	svc2.SetBridgeCommandResolver(func(api.ProviderID) string { return "" })
+	if _, err := svc2.Start(context.Background(), api.AgentStartParams{ProviderID: "local", WorkspaceID: "ws1", WorktreeRoot: "/repo/wt"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	decl2, _ := decodeBridgeDecl(t, mgr2.openParams.MCPServers)
+	if decl2.Command != BridgeCommand() {
+		t.Errorf("command = %q, want %q", decl2.Command, BridgeCommand())
+	}
+}

@@ -18,7 +18,7 @@ func bwrapConfig(enabled bool) *acp.Config {
 
 func TestDefaultRunnerWithoutBwrapProvidersHasNoBwrap(t *testing.T) {
 	for _, cfg := range []*acp.Config{nil, acp.DefaultConfig(), bwrapConfig(false)} {
-		mr, err := defaultRunner(cfg, "", "/run/user/1/tend/tend.sock")
+		mr, err := defaultRunner(cfg, "", "/run/user/1/tend/tend.sock", nil)
 		if err != nil {
 			t.Fatalf("defaultRunner: %v", err)
 		}
@@ -29,7 +29,7 @@ func TestDefaultRunnerWithoutBwrapProvidersHasNoBwrap(t *testing.T) {
 }
 
 func TestDefaultRunnerBwrapRequiresWorkerSocket(t *testing.T) {
-	_, err := defaultRunner(bwrapConfig(true), "", "/run/user/1/tend/tend.sock")
+	_, err := defaultRunner(bwrapConfig(true), "", "/run/user/1/tend/tend.sock", nil)
 	if err == nil || !strings.Contains(err.Error(), "worker socket") {
 		t.Fatalf("err = %v, want worker socket error", err)
 	}
@@ -37,7 +37,7 @@ func TestDefaultRunnerBwrapRequiresWorkerSocket(t *testing.T) {
 
 func TestDefaultRunnerBwrapRequiresBinary(t *testing.T) {
 	t.Setenv("PATH", t.TempDir()) // no bwrap here
-	_, err := defaultRunner(bwrapConfig(true), "/run/user/1/tend/worker.sock", "/run/user/1/tend/tend.sock")
+	_, err := defaultRunner(bwrapConfig(true), "/run/user/1/tend/worker.sock", "/run/user/1/tend/tend.sock", nil)
 	if !errors.Is(err, acp.ErrBwrapUnavailable) {
 		t.Fatalf("err = %v, want ErrBwrapUnavailable", err)
 	}
@@ -47,7 +47,7 @@ func TestDefaultRunnerRegistersBwrap(t *testing.T) {
 	dir := t.TempDir()
 	writeExecutable(t, dir+"/bwrap")
 	t.Setenv("PATH", dir)
-	mr, err := defaultRunner(bwrapConfig(true), "/run/user/1/tend/worker.sock", "/run/user/1/tend/tend.sock")
+	mr, err := defaultRunner(bwrapConfig(true), "/run/user/1/tend/worker.sock", "/run/user/1/tend/tend.sock", nil)
 	if err != nil {
 		t.Fatalf("defaultRunner: %v", err)
 	}
@@ -71,5 +71,27 @@ func writeExecutable(t *testing.T, path string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDefaultRunnerRegistersRemote(t *testing.T) {
+	cfg := &acp.Config{ACP: acp.Settings{Providers: []acp.Provider{
+		{ID: "far", Command: "agent", Sandbox: acp.SandboxRemote, RunnerEndpoint: "runner:7443", RunnerInsecure: true, Enabled: true},
+	}}}
+	mr, err := defaultRunner(cfg, "", "/run/user/1/tend/tend.sock", nil)
+	if err != nil {
+		t.Fatalf("defaultRunner: %v", err)
+	}
+	r, ok := mr.RunnerFor(acp.SandboxRemote)
+	if !ok {
+		t.Fatal("remote runner not registered")
+	}
+	if _, isGRPC := r.(*acp.GRPCRunner); !isGRPC {
+		t.Fatalf("runner = %T, want *acp.GRPCRunner", r)
+	}
+	cfg.ACP.Providers[0].Enabled = false
+	mr, _ = defaultRunner(cfg, "", "/run/user/1/tend/tend.sock", nil)
+	if _, ok := mr.RunnerFor(acp.SandboxRemote); ok {
+		t.Error("remote runner registered without an enabled remote provider")
 	}
 }

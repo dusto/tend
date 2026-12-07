@@ -323,6 +323,51 @@ id = "x"
 command = "a"
 sandbox = "bwrap"
 sandbox_write_mode = "append"`,
+		"remote without endpoint": `[[acp.providers]]
+id = "x"
+command = "a"
+sandbox = "remote"
+runner_insecure = true`,
+		"remote without mtls": `[[acp.providers]]
+id = "x"
+command = "a"
+sandbox = "remote"
+runner_endpoint = "h:1"`,
+		"remote cert without key": `[[acp.providers]]
+id = "x"
+command = "a"
+sandbox = "remote"
+runner_endpoint = "h:1"
+runner_cert_file = "/c.pem"`,
+		"remote insecure with tls files": `[[acp.providers]]
+id = "x"
+command = "a"
+sandbox = "remote"
+runner_endpoint = "h:1"
+runner_insecure = true
+runner_ca_file = "/ca.pem"`,
+		"remote inherit cwd": `[[acp.providers]]
+id = "x"
+command = "a"
+cwd_mode = "inherit"
+sandbox = "remote"
+runner_endpoint = "h:1"
+runner_insecure = true`,
+		"runner settings without remote": `[[acp.providers]]
+id = "x"
+command = "a"
+runner_endpoint = "h:1"`,
+		"runner worker socket relative": `[[acp.providers]]
+id = "x"
+command = "a"
+sandbox = "remote"
+runner_endpoint = "h:1"
+runner_insecure = true
+runner_worker_socket = "rel/w.sock"`,
+		"runner tend command without remote": `[[acp.providers]]
+id = "x"
+command = "a"
+runner_tend_command = "/usr/bin/tend"`,
 		"unknown key": `[[acp.providers]]
 id = "x"
 command = "a"
@@ -494,6 +539,10 @@ sandbox_write_mode = "rw"
 id = "remote"
 command = "a"
 sandbox = "remote"
+runner_endpoint = "runner.example:7443"
+runner_cert_file = "/c.pem"
+runner_key_file = "/k.pem"
+runner_ca_file = "/ca.pem"
 `))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -509,6 +558,9 @@ sandbox = "remote"
 		{"bwrap-ro", SandboxBwrap, SandboxWriteRO},
 		{"bwrap-rw", SandboxBwrap, SandboxWriteRW},
 		{"remote", SandboxRemote, ""},
+	}
+	if p, _ := cfg.Provider("remote"); p.RunnerEndpoint != "runner.example:7443" || p.RunnerCAFile != "/ca.pem" || p.RunnerCertFile != "/c.pem" || p.RunnerKeyFile != "/k.pem" || p.RunnerInsecure {
+		t.Errorf("remote runner fields = %+v", p)
 	}
 	for _, tc := range cases {
 		p, ok := cfg.Provider(tc.id)
@@ -529,5 +581,36 @@ sandbox = "remote"
 	// Programmatic Provider with zero Sandbox resolves to SandboxNone.
 	if got := (Provider{ID: "p"}).EffectiveSandbox(); got != SandboxNone {
 		t.Errorf("zero Provider.EffectiveSandbox() = %q, want %q", got, SandboxNone)
+	}
+}
+
+func TestRunnerTendCommandAndSocketDefaults(t *testing.T) {
+	cfg, err := Parse([]byte(`
+[[acp.providers]]
+id = "dflt"
+command = "a"
+sandbox = "remote"
+runner_endpoint = "h:1"
+runner_insecure = true
+
+[[acp.providers]]
+id = "custom"
+command = "a"
+sandbox = "remote"
+runner_endpoint = "h:1"
+runner_insecure = true
+runner_tend_command = "/opt/tend/bin/tend"
+runner_worker_socket = "/var/run/tend/w.sock"
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	d, _ := cfg.Provider("dflt")
+	if d.EffectiveRunnerTendCommand() != "tend" || d.EffectiveRunnerWorkerSocket() != SandboxWorkerSocket {
+		t.Errorf("defaults = %q, %q", d.EffectiveRunnerTendCommand(), d.EffectiveRunnerWorkerSocket())
+	}
+	c, _ := cfg.Provider("custom")
+	if c.EffectiveRunnerTendCommand() != "/opt/tend/bin/tend" || c.EffectiveRunnerWorkerSocket() != "/var/run/tend/w.sock" {
+		t.Errorf("custom = %q, %q", c.EffectiveRunnerTendCommand(), c.EffectiveRunnerWorkerSocket())
 	}
 }

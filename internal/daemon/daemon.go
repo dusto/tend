@@ -171,8 +171,16 @@ func New(ln net.Listener, logPath string, opts ...Option) (*Server, error) {
 	if o.workerLn != nil && o.workerPath == "" {
 		o.workerPath = o.workerLn.Addr().String()
 	}
+	// Reverse tool calls from remote runners are served by a fresh scoped worker
+	// handler per runner-side bridge connection. The server does not exist yet
+	// when the runner is built; the factory only runs once a session is live.
+	var self *Server
+	remoteTools := func() (rpc.Handler, func(), error) {
+		h, err := self.newWorkerMux()
+		return h, func() {}, err
+	}
 	if o.runner == nil {
-		mr, err := defaultRunner(o.acp, o.workerPath, ln.Addr().String())
+		mr, err := defaultRunner(o.acp, o.workerPath, ln.Addr().String(), remoteTools)
 		if err != nil {
 			return nil, err
 		}
@@ -195,6 +203,7 @@ func New(ln net.Listener, logPath string, opts ...Option) (*Server, error) {
 		clients:    client.NewRegistry(),
 		conns:      make(map[*rpc.Conn]struct{}),
 	}
+	self = s
 	s.store.SetRetention(o.retention)
 	s.binder = editor.NewBinder(s.sessions, s.clients)
 	s.gate = approvals.NewGate(s.store, approvals.Options{})
@@ -278,6 +287,15 @@ func New(ln net.Listener, logPath string, opts ...Option) (*Server, error) {
 			prov, ok := o.acp.Provider(string(id))
 			return ok && prov.EffectiveSandbox() != acp.SandboxNone
 		},
+		// A remote runner serves one session at a time: free it as soon as its
+		// last session stops so another worktree can use the endpoint.
+		CloseWhenSessionless: func(id api.ProviderID) bool {
+			if o.acp == nil {
+				return false
+			}
+			prov, ok := o.acp.Provider(string(id))
+			return ok && prov.EffectiveSandbox() == acp.SandboxRemote
+		},
 	})
 	s.acpMgr = acp.NewManager(s.pool)
 	s.agent = agent.NewService(s.sessions, s.acpMgr, norm)
@@ -290,8 +308,26 @@ func New(ln net.Listener, logPath string, opts ...Option) (*Server, error) {
 		if o.acp == nil {
 			return ""
 		}
-		if prov, ok := o.acp.Provider(string(id)); ok && prov.EffectiveSandbox() == acp.SandboxBwrap {
-			return acp.SandboxWorkerSocket
+		// A remote provider's bridge dials the tend-runner's pod-local socket,
+		// which tunnels calls back to tendd over gRPC.
+		if prov, ok := o.acp.Provider(string(id)); ok {
+			switch prov.EffectiveSandbox() {
+			case acp.SandboxBwrap:
+				return acp.SandboxWorkerSocket
+			case acp.SandboxRemote:
+				return prov.EffectiveRunnerWorkerSocket()
+			}
+		}
+		return ""
+	})
+	// A remote provider's bridge runs in the runner's pod, so it must launch the
+	// pod's tend, never the daemon host's absolute BridgeCommand path.
+	s.agent.SetBridgeCommandResolver(func(id api.ProviderID) string {
+		if o.acp == nil {
+			return ""
+		}
+		if prov, ok := o.acp.Provider(string(id)); ok && prov.EffectiveSandbox() == acp.SandboxRemote {
+			return prov.EffectiveRunnerTendCommand()
 		}
 		return ""
 	})
@@ -377,16 +413,25 @@ func buildSummarizer(cfg *acp.Config) summarize.Summarizer {
 // provider selects sandbox = "bwrap". Such a provider needs a worker socket
 // (the sandbox never sees the main socket) and an available bwrap binary; both
 // are checked here so a misconfiguration fails at startup, not at first spawn.
-func defaultRunner(cfg *acp.Config, workerPath, mainSocket string) (*acp.MultiRunner, error) {
+// An enabled provider with sandbox = "remote" registers a GRPCRunner whose
+// reverse tool calls are served by tools.
+func defaultRunner(cfg *acp.Config, workerPath, mainSocket string, tools acp.ToolHandlerFactory) (*acp.MultiRunner, error) {
 	mr := acp.NewMultiRunner()
 	if cfg == nil {
 		return mr, nil
 	}
 	var bwrapIDs []string
+	remote := false
 	for _, p := range cfg.ACP.Providers {
-		if p.Enabled && p.EffectiveSandbox() == acp.SandboxBwrap {
+		switch {
+		case p.Enabled && p.EffectiveSandbox() == acp.SandboxBwrap:
 			bwrapIDs = append(bwrapIDs, p.ID)
+		case p.Enabled && p.EffectiveSandbox() == acp.SandboxRemote:
+			remote = true
 		}
+	}
+	if remote {
+		mr.Register(acp.SandboxRemote, acp.NewGRPCRunner(tools))
 	}
 	if len(bwrapIDs) == 0 {
 		return mr, nil

@@ -62,6 +62,30 @@ enabled = true
 # env = ["ANTHROPIC_API_KEY=..."]        # the sandbox env is scrubbed: only these + a safe allowlist
 # enabled = true
 
+# Remote execution: sandbox = "remote" runs the provider on a tend-runner
+# (cmd/tend-runner), e.g. a gVisor pod in Kubernetes. tendd dials the runner over
+# gRPC + mTLS and MCP tool calls are reverse-tunnelled over the same stream, so
+# the runner needs no inbound path back to this machine. The runner's worktree
+# root is reported at session start and paths are translated to/from the local
+# worktree. mTLS (runner_cert_file + runner_key_file, trusting runner_ca_file or
+# the system roots) is required unless runner_insecure = true, which is
+# plaintext for local testing / `kubectl port-forward` only.
+# [[acp.providers]]
+# id = "claude-remote"
+# command = "claude-agent-acp"   # must be in the runner's --provider-allowlist
+# sandbox = "remote"
+# runner_endpoint  = "tend-runner.example.com:7443"
+# runner_ca_file   = "/home/you/.config/tend/runner-ca.pem"
+# runner_cert_file = "/home/you/.config/tend/runner-client.pem"
+# runner_key_file  = "/home/you/.config/tend/runner-client.key"
+# # runner_insecure = true       # plaintext; local testing only (no TLS files)
+# # The MCP bridge runs in the runner's pod: it launches this tend command
+# # (default: bare "tend" on the pod PATH, never the daemon host's path) against
+# # the runner's --worker-socket (default /run/tend/worker.sock).
+# # runner_tend_command  = "tend"
+# # runner_worker_socket = "/run/tend/worker.sock"
+# enabled = true
+
 # Task sources map a workspace to its backlog.
 #
 # Define each backlog once as a named source, then map repositories to it. A
