@@ -65,7 +65,8 @@ func kittyCommand(deps *kittyDeps) *cli.Command {
 			"floating popups, tagged with the window variable tend_role so they can be addressed " +
 			"without tracking window ids. Requires Kitty remote control (allow_remote_control and " +
 			"listen_on in kitty.conf, or --to). Stable kitty 0.51.1 gets docks; kitty-nightly " +
-			"also gets pre-warmed floating popups toggled in place. Outside Kitty nothing here is " +
+			"also gets a pre-warmed chat popup toggled in place (approvals is launched and closed on demand, " +
+			"never kept hidden, so it cannot silence tend.nvim's own popup). Outside Kitty nothing here is " +
 			"needed: run the TUIs directly.",
 		Commands: []*cli.Command{
 			{

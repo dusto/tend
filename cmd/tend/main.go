@@ -36,7 +36,7 @@ func newApp() *cli.Command {
 				Value:   rpc.SocketPath(),
 			},
 		},
-		Commands: []*cli.Command{psCommand(), stopCommand(), mcpCommand(), memoryCommand(), kittyCommand(defaultKittyDeps())},
+		Commands: append([]*cli.Command{psCommand(), stopCommand(), mcpCommand(), memoryCommand(), kittyCommand(defaultKittyDeps())}, tuiCommands()...),
 	}
 }
 

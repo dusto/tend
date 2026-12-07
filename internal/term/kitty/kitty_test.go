@@ -674,3 +674,54 @@ func TestDetectExplicitKittenBin(t *testing.T) {
 		}
 	}
 }
+
+// An approvals float left hidden would still own the approvals surface and
+// suppress tend.nvim's popup, so it is never pre-warmed hidden: Up launches it
+// shown (and focus-taking), while chat is still pre-warmed hidden.
+func TestUpNightlyNeverPrewarmsApprovalsHidden(t *testing.T) {
+	f := newFake()
+	f.out["@ ls"] = lsJSON()
+	res, err := testManager(f, nightlyCaps).Up(context.Background(), []Role{RoleChat, RoleApprovals})
+	if err != nil {
+		t.Fatalf("Up: %v", err)
+	}
+	if !reflect.DeepEqual(res.Launched, []Role{RoleChat, RoleApprovals}) {
+		t.Fatalf("launched = %v", res.Launched)
+	}
+	l := f.launched()
+	if len(l) != 2 {
+		t.Fatalf("launches = %v", l)
+	}
+	if !strings.Contains(l[0], "tend_role=chat") || !strings.Contains(l[0], "hidden=yes") {
+		t.Errorf("chat should be pre-warmed hidden: %s", l[0])
+	}
+	if !strings.Contains(l[1], "tend_role=approvals") || strings.Contains(l[1], "hidden=yes") ||
+		!strings.Contains(l[1], "hidden=no") || strings.Contains(l[1], "--keep-focus") {
+		t.Errorf("approvals must be launched shown, never hidden: %s", l[1])
+	}
+}
+
+// Toggling a running approvals float closes it rather than hiding it, so no
+// invisible window keeps claiming the surface.
+func TestToggleNightlyApprovalsClosesInsteadOfHiding(t *testing.T) {
+	f := newFake()
+	f.out["@ ls"] = lsJSON(RoleApprovals)
+	f.out["@ close-window --match id:10"] = ""
+	act, err := testManager(f, nightlyCaps).Toggle(context.Background(), RoleApprovals)
+	if err != nil || act != ActionClosed {
+		t.Fatalf("Toggle = %v, %v", act, err)
+	}
+	if f.called("set-float-spec") {
+		t.Error("approvals must not be hidden in place")
+	}
+
+	// Not running: launched visible.
+	f = newFake()
+	f.out["@ ls"] = lsJSON()
+	if act, err := testManager(f, nightlyCaps).Toggle(context.Background(), RoleApprovals); err != nil || act != ActionLaunched {
+		t.Fatalf("Toggle = %v, %v", act, err)
+	}
+	if l := f.launched(); len(l) != 1 || !strings.Contains(l[0], "hidden=no") {
+		t.Errorf("launch = %v", l)
+	}
+}
