@@ -61,11 +61,12 @@ type CompactionTrigger interface {
 
 // Service backs the agent.* methods. It is safe for concurrent use.
 type Service struct {
-	sessions     *session.Registry
-	manager      Manager
-	norm         *acp.Normalizer
-	compact      CompactionTrigger // optional; set via SetCompactionTrigger
-	bridgeSocket string            // optional; set via SetBridgeSocket (defaults to daemonSocketPath)
+	sessions        *session.Registry
+	manager         Manager
+	norm            *acp.Normalizer
+	compact         CompactionTrigger           // optional; set via SetCompactionTrigger
+	bridgeSocketFor func(api.ProviderID) string // optional per-provider override
+	bridgeSocket    string                      // optional; set via SetBridgeSocket (defaults to daemonSocketPath)
 
 	mu       sync.Mutex
 	inflight map[api.SessionID]inflightTurn
@@ -187,7 +188,7 @@ func (s *Service) Start(ctx context.Context, p api.AgentStartParams) (api.AgentS
 	if err != nil {
 		return api.AgentStartResult{}, internalErr(err)
 	}
-	bridgeDecl, err := mcpBridgeDeclaration(s.bridgeSocketPath(), bridgeToken)
+	bridgeDecl, err := mcpBridgeDeclaration(s.bridgeSocketPath(p.ProviderID), bridgeToken)
 	if err != nil {
 		return api.AgentStartResult{}, internalErr(err)
 	}

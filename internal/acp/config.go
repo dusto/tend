@@ -48,6 +48,17 @@ const (
 	SandboxWriteRW SandboxWriteMode = "rw"
 )
 
+// SandboxNetwork controls a sandboxed provider's network access.
+type SandboxNetwork string
+
+const (
+	// SandboxNetworkAllow shares the host network (the default), so providers
+	// can reach their cloud LLM APIs.
+	SandboxNetworkAllow SandboxNetwork = "allow"
+	// SandboxNetworkNone gives the sandbox an empty network namespace.
+	SandboxNetworkNone SandboxNetwork = "none"
+)
+
 // Config is the parsed TEND configuration file. It aggregates the daemon's
 // configurable sections: the ACP providers and the task sources.
 type Config struct {
@@ -103,7 +114,12 @@ type Provider struct {
 	CwdMode          CwdMode          `toml:"cwd_mode"`
 	Sandbox          SandboxMode      `toml:"sandbox"`
 	SandboxWriteMode SandboxWriteMode `toml:"sandbox_write_mode"`
-	Enabled          bool             `toml:"enabled"`
+	// SandboxNetwork is "allow" (default) or "none"; only used by sandboxed modes.
+	SandboxNetwork SandboxNetwork `toml:"sandbox_network"`
+	// SandboxROBinds are extra absolute host paths mounted read-only at the same
+	// path inside the sandbox (for example a node install or credentials dir).
+	SandboxROBinds []string `toml:"sandbox_ro_binds"`
+	Enabled        bool     `toml:"enabled"`
 	// ConcurrentTurns declares that one provider process handles concurrent
 	// session/prompt turns for different sessions (e.g. agy acp
 	// --process-per-session). When set, the daemon packs sessions onto shared
@@ -111,6 +127,15 @@ type Provider struct {
 	// process runs one turn at a time and sessions are spread across processes
 	// so their turns run in parallel.
 	ConcurrentTurns bool `toml:"concurrent_turns"`
+}
+
+// EffectiveSandboxWriteMode returns the worktree write mode, defaulting an
+// unset value to SandboxWriteRO.
+func (p Provider) EffectiveSandboxWriteMode() SandboxWriteMode {
+	if p.SandboxWriteMode == "" {
+		return SandboxWriteRO
+	}
+	return p.SandboxWriteMode
 }
 
 // EffectiveSandbox returns the provider's sandbox mode, defaulting an unset
@@ -224,10 +249,23 @@ func (c *Config) validate() error {
 		default:
 			return fmt.Errorf("config: provider %q: invalid sandbox %q", p.ID, p.Sandbox)
 		}
+		if p.Sandbox == SandboxBwrap && p.CwdMode == CwdInherit {
+			return fmt.Errorf("config: provider %q: cwd_mode %q is not allowed with sandbox = %q (use %q)", p.ID, CwdInherit, SandboxBwrap, CwdWorkspace)
+		}
 		switch p.SandboxWriteMode {
 		case "", SandboxWriteRO, SandboxWriteRW:
 		default:
 			return fmt.Errorf("config: provider %q: invalid sandbox_write_mode %q", p.ID, p.SandboxWriteMode)
+		}
+		switch p.SandboxNetwork {
+		case "", SandboxNetworkAllow, SandboxNetworkNone:
+		default:
+			return fmt.Errorf("config: provider %q: invalid sandbox_network %q", p.ID, p.SandboxNetwork)
+		}
+		for _, b := range p.SandboxROBinds {
+			if !filepath.IsAbs(b) {
+				return fmt.Errorf("config: provider %q: sandbox_ro_binds entry %q must be an absolute path", p.ID, b)
+			}
 		}
 	}
 	if err := c.Tasks.Validate(); err != nil {

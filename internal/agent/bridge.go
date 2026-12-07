@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"github.com/dusto/tend/api"
@@ -44,15 +45,22 @@ func newBridgeToken() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-// bridgeCommand returns the tend CLI to launch the MCP bridge: the tend binary
-// shipped alongside the running tendd (GoReleaser ships both together), falling
-// back to a bare "tend" resolved on the agent's PATH when there is no sibling
-// (dev builds, `go install`).
-func bridgeCommand() string {
+// BridgeCommand returns the tend CLI used to launch the MCP bridge: the tend
+// binary shipped alongside the running tendd (GoReleaser ships both together),
+// else "tend" resolved on the daemon's PATH, as an absolute path. Only when
+// neither exists does it return the bare name "tend". Sandboxed providers must
+// have the returned path's directory mounted, so the daemon uses this same
+// function when wiring the sandbox.
+func BridgeCommand() string {
 	if exe, err := os.Executable(); err == nil {
 		sibling := filepath.Join(filepath.Dir(exe), "tend")
 		if info, err := os.Stat(sibling); err == nil && !info.IsDir() {
 			return sibling
+		}
+	}
+	if p, err := exec.LookPath("tend"); err == nil {
+		if abs, err := filepath.Abs(p); err == nil {
+			return abs
 		}
 	}
 	return "tend"
@@ -64,7 +72,7 @@ func bridgeCommand() string {
 func mcpBridgeDeclaration(socketPath, token string) (json.RawMessage, error) {
 	decl := mcpServerDecl{
 		Name:    "tend",
-		Command: bridgeCommand(),
+		Command: BridgeCommand(),
 		Args:    []string{"mcp", "--socket", socketPath, "--bridge", token},
 		Env:     []mcpEnvVar{},
 	}
@@ -118,9 +126,22 @@ func (s *Service) SetBridgeSocket(path string) {
 	s.bridgeSocket = path
 }
 
-// bridgeSocketPath returns the socket path embedded in mcpServers declarations:
-// the configured worker socket when active, otherwise daemonSocketPath().
-func (s *Service) bridgeSocketPath() string {
+// SetBridgeSocketResolver overrides the bridge socket per provider, for
+// providers that see the worker socket at a different path (for example inside
+// a sandbox). A resolver returning "" falls back to the SetBridgeSocket path.
+func (s *Service) SetBridgeSocketResolver(fn func(api.ProviderID) string) {
+	s.bridgeSocketFor = fn
+}
+
+// bridgeSocketPath returns the socket path embedded in mcpServers declarations
+// for provider: a resolver override, else the configured worker socket when
+// active, otherwise daemonSocketPath().
+func (s *Service) bridgeSocketPath(provider api.ProviderID) string {
+	if s.bridgeSocketFor != nil {
+		if p := s.bridgeSocketFor(provider); p != "" {
+			return p
+		}
+	}
 	if s.bridgeSocket != "" {
 		return s.bridgeSocket
 	}
