@@ -1,0 +1,121 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tend-runner
+  namespace: tend-runners
+  labels:
+    app.kubernetes.io/name: tend-runner
+spec:
+  # One runner pod per tend-runner endpoint; scale by adding Deployments.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tend-runner
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tend-runner
+    spec:
+      runtimeClassName: gvisor
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tend-runner
+          image: registry.example.com/tend-runner:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - --listen=:7443
+            - --tls-cert=/etc/tend-runner/tls/tls.crt
+            - --tls-key=/etc/tend-runner/tls/tls.key
+            - --tls-client-ca=/etc/tend-runner/tls/ca.crt
+            - --worktree-root=/worktree
+            # /run/tend is a root-owned emptyDir, which rpc.Listen rejects; the runner
+            # (UID 10001) creates the sock/ subdirectory itself with mode 0700.
+            - --worker-socket=/run/tend/sock/worker.sock
+            - --sandbox-kind=gvisor
+            # Repeat the flag per provider command; adjust to the CLIs in your image.
+            - --provider-allowlist=claude-agent-acp
+            - --provider-allowlist=codex-acp
+          # Provider credentials (create the Secret yourself), e.g.:
+          # envFrom:
+          #   - secretRef: {name: tend-provider-credentials}
+          env:
+            - name: HOME
+              value: /tmp
+          ports:
+            - name: grpc
+              containerPort: 7443
+              protocol: TCP
+          # The server requires client certificates, so the gRPC probe (which
+          # presents none) cannot be used; a TCP probe checks the listener.
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+              ephemeral-storage: 1Gi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+              ephemeral-storage: 5Gi
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/tend-runner/tls
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: run-tend
+              mountPath: /run/tend
+            - name: worktree
+              mountPath: /worktree
+      volumes:
+        # SECURITY BOUNDARY: provider subprocesses share tend-runner's UID and
+        # mounts, so a compromised provider can read this private key. For
+        # multi-tenant/untrusted clusters, terminate mTLS in a separate sidecar
+        # (see deploy/k8s/README.md "Security boundaries") so this container
+        # never mounts the key.
+        - name: tls
+          secret:
+            secretName: tend-runner-tls
+            defaultMode: 0400
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: run-tend
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Mi
+        # Replace with a PVC if workspaces must outlive the pod.
+        - name: worktree
+          emptyDir:
+            sizeLimit: 4Gi

@@ -1,0 +1,59 @@
+# syntax=docker/dockerfile:1
+#
+# tend-runner image (ADR 0007): the remote ACP runner plus the `tend` CLI that
+# provider sessions launch as their MCP bridge (`tend mcp`).
+#
+# Build from the repository root:
+#   podman build -f deploy/tend-runner/Containerfile -t registry.example.com/tend-runner:dev .
+#
+# The runtime image is distroless/static: no shell, no package manager, runs as
+# UID/GID 10001, and is compatible with a read-only root filesystem. Writable
+# paths (/worktree, /run/tend, /tmp) are expected to be mounted volumes.
+
+FROM docker.io/library/golang:1.26 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+ENV CGO_ENABLED=0 GOOS=linux
+RUN mkdir /out && \
+    go build -trimpath -ldflags="-s -w" -o /out/tend-runner ./cmd/tend-runner && \
+    go build -trimpath -ldflags="-s -w" -o /out/tend ./cmd/tend && \
+    mkdir -p /out/worktree /out/run/tend /out/tmp
+
+FROM gcr.io/distroless/static-debian12:nonroot
+# Distroless "nonroot" is 65532; pin the UID/GID the manifests assume (10001).
+COPY --from=build --chown=10001:10001 /out/worktree /worktree
+COPY --from=build --chown=10001:10001 --chmod=0700 /out/run/tend /run/tend
+COPY --from=build --chown=10001:10001 --chmod=1777 /out/tmp /tmp
+COPY --from=build /out/tend-runner /usr/local/bin/tend-runner
+COPY --from=build /out/tend /usr/local/bin/tend
+
+# --- Adding provider CLIs ----------------------------------------------------
+# tend-runner only launches commands on its --provider-allowlist, so the ACP
+# provider binaries (claude, codex, agy, ...) must exist in the image or be
+# mounted. Two options:
+#
+# 1. Derive an image (provider CLIs that are static binaries, or add a runtime
+#    such as node alongside them by switching the base to a Node/Debian image):
+#
+#      FROM registry.example.com/tend-runner:dev
+#      COPY --chmod=0755 claude-agent-acp /usr/local/bin/claude-agent-acp
+#      COPY --chmod=0755 codex-acp        /usr/local/bin/codex-acp
+#
+# 2. Mount them read-only from an init-populated volume or an image volume
+#    (Kubernetes `image` volume source) at e.g. /opt/providers and put that
+#    directory on PATH with `env: PATH=/opt/providers:/usr/local/bin`.
+#
+# Provider credentials (API keys) belong in a Kubernetes Secret exposed via
+# env, never baked into the image.
+# -----------------------------------------------------------------------------
+
+USER 10001:10001
+WORKDIR /worktree
+VOLUME ["/worktree", "/run/tend"]
+EXPOSE 7443
+ENTRYPOINT ["/usr/local/bin/tend-runner"]
+# TLS is mandatory; the manifests supply the real flags. This default is
+# fail-closed (no allowlist, no TLS) so a bare `run` exits with a clear error.
+CMD ["--listen=:7443", "--worktree-root=/worktree", "--worker-socket=/run/tend/worker.sock"]

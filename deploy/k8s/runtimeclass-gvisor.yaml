@@ -1,0 +1,9 @@
+# Optional: most gVisor-enabled clusters (GKE Sandbox, or nodes with runsc
+# configured in containerd) already ship a RuntimeClass named "gvisor". Remove
+# this file from kustomization.yaml if yours exists. The handler must match the
+# runtime name configured in containerd (commonly "runsc").
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: gvisor
+handler: runsc
