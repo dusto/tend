@@ -73,6 +73,10 @@ type Panel struct {
 	// Float is the nightly popup placement. When set, stable degrades to a Kitty
 	// overlay that is launched and closed on demand (never at Up).
 	Float *FloatSpec
+	// OnDemand marks a float that must never idle hidden: an alive-but-invisible
+	// window would still own its UI surface and silence tend.nvim's own popup.
+	// It is launched visible and closed (not hidden) when toggled off.
+	OnDemand bool
 }
 
 // IsPopup reports whether the panel is a popup (pre-warmed hidden on nightly,
@@ -89,7 +93,7 @@ func DefaultPanels() map[Role]Panel {
 			Dock: &DockSpec{Type: "os-window-dock", Edge: "bottom", Size: "1"}},
 		RoleRoster: {Role: RoleRoster, Subcommand: "roster",
 			Dock: &DockSpec{Type: "tab-dock", Edge: "right", Size: "28%", Focusable: true}},
-		RoleApprovals: {Role: RoleApprovals, Subcommand: "approvals", Float: shape("75%x65%", "center")},
+		RoleApprovals: {Role: RoleApprovals, Subcommand: "approvals", Float: shape("75%x65%", "center"), OnDemand: true},
 		RoleChat:      {Role: RoleChat, Subcommand: "chat", Float: shape("90%x45%", "top")},
 	}
 }

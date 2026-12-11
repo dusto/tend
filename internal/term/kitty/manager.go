@@ -193,7 +193,8 @@ func (m *Manager) launch(ctx context.Context, p Panel, visible, quiet bool) (boo
 }
 
 // Up idempotently launches the panels for roles: a role already running (found
-// via its tend_role tag) is left alone. Popups are pre-warmed hidden on nightly;
+// via its tend_role tag) is left alone. Popups are pre-warmed hidden on nightly
+// (except on-demand ones such as approvals, launched shown only when named);
 // on stable, where they would be overlays covering the active window, they are
 // skipped and summoned on demand with Toggle.
 func (m *Manager) Up(ctx context.Context, roles []Role) (UpResult, error) {
@@ -218,7 +219,10 @@ func (m *Manager) Up(ctx context.Context, roles []Role) (UpResult, error) {
 			res.skip(r, "popups need kitty-nightly floats; summon on demand with `tend kitty toggle "+string(r)+"` or use tend.nvim's native UI")
 			continue
 		}
-		ok, err := m.launch(ctx, p, false, true)
+		// An on-demand float (approvals) is never pre-warmed hidden: a hidden but
+		// alive window would still own the surface and suppress tend.nvim's popup.
+		// Naming it explicitly launches it shown.
+		ok, err := m.launch(ctx, p, p.OnDemand, !p.OnDemand)
 		if err != nil {
 			return res, err
 		}
@@ -240,7 +244,7 @@ func (u *UpResult) skip(r Role, reason string) {
 
 // Toggle shows/hides a role's panel. A nightly float is flipped in place with
 // set-float-spec hidden=toggle (staying warm); a panel that is not running is
-// launched visible; a running dock or stable overlay is closed.
+// launched visible; a running dock, stable overlay or on-demand float is closed.
 func (m *Manager) Toggle(ctx context.Context, role Role) (Action, error) {
 	if err := m.usable(); err != nil {
 		return "", err
@@ -264,7 +268,7 @@ func (m *Manager) Toggle(ctx context.Context, role Role) (Action, error) {
 		}
 		return ActionLaunched, nil
 	}
-	if p.Float != nil && m.caps.Floats {
+	if p.Float != nil && m.caps.Floats && !p.OnDemand {
 		for _, w := range here {
 			if _, err := m.remote(ctx, "set-float-spec", "--match", matchID(w.ID), "hidden=toggle"); err != nil {
 				return "", fmt.Errorf("toggling %s panel: %w", role, err)
