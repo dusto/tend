@@ -681,7 +681,7 @@ func TestResumeSeedEndToEnd(t *testing.T) {
 
 // TestInitializeParamsAdvertiseNoFS pins that tendd does not claim the ACP
 // client fs capability: it does not serve fs/read_text_file or
-// fs/write_text_file (editor access goes through the tend mcp bridge, ADR 0004),
+// fs/write_text_file (editor access goes through the tend mcp bridge, T-0001),
 // so advertising them would invite calls that fail with MethodNotFound.
 func TestInitializeParamsAdvertiseNoFS(t *testing.T) {
 	params := initializeParams()

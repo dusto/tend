@@ -35,7 +35,7 @@ func (s *Service) ApplyChangeSet(ctx context.Context, p api.FileApplyChangeSetPa
 		return api.FileApplyChangeSetResult{}, ErrNoSession
 	}
 	// No task requirement: approval supervises the change set, not task
-	// association (ADR 0006).
+	// association (T-0002 R1).
 	csid := s.newID()
 	res := api.FileApplyChangeSetResult{ChangeSetID: csid, Files: make([]api.FileChangeOutcome, len(p.Changes))}
 	for i, ch := range p.Changes {

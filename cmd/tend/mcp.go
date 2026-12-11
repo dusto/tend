@@ -28,7 +28,7 @@ const minMCPBridge = "0.31.0"
 // mcpCommand runs tend as a Model Context Protocol server over stdio. An ACP
 // agent spawns it (declared via session/new.mcpServers) and calls tend's editor
 // tools, so an agent that does not use ACP's client fs callbacks can still work
-// through the editor. See docs/adr/0004. The server dials the running daemon and
+// through the editor. See T-0001. The server dials the running daemon and
 // routes each tool call to it, scoped to --session.
 func mcpCommand() *cli.Command {
 	return &cli.Command{

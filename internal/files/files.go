@@ -5,7 +5,7 @@
 // same code that produces a base also verifies it on a later apply.
 //
 // file.patch and file.write are the mutating tools: session-scoped and
-// approval-gated (task association optional; see ADR 0006). Each is a
+// approval-gated (task association optional; see T-0002 R1). Each is a
 // single-target change set — the daemon verifies the cited base is still
 // current, blocks on the approval gate, and on approval re-verifies the base and
 // applies editor-aware (an open buffer through editor.write_buffer, a closed file
@@ -300,7 +300,7 @@ func (s *Service) mutate(ctx context.Context, sessionID api.SessionID, uri strin
 		return api.FileMutationResult{}, ErrNoSession
 	}
 	// No task requirement: the approval gate below is the supervision boundary
-	// for a mutation, not task association (ADR 0006).
+	// for a mutation, not task association (T-0002 R1).
 	path, err := resolvePath(uri, sess.WorktreeRoot)
 	if err != nil {
 		return api.FileMutationResult{}, err
