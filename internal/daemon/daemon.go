@@ -191,16 +191,17 @@ func New(ln net.Listener, logPath string, opts ...Option) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	store := events.NewStore(log)
 	s := &Server{
 		ln:         ln,
 		workerLn:   o.workerLn,
 		workerPath: o.workerPath,
 		epoch:      rpc.NewEpoch(),
 		validator:  newValidator(),
-		store:      events.NewStore(log),
+		store:      store,
 		log:        log,
 		sessions:   session.NewRegistry(),
-		clients:    client.NewRegistry(),
+		clients:    client.NewRegistry(client.WithEmitter(store), client.WithWorkspaces(store.WorkspaceIDs)),
 		conns:      make(map[*rpc.Conn]struct{}),
 	}
 	self = s

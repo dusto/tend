@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -184,6 +185,19 @@ func (l *Log) HighWater(streamID api.StreamID) uint64 {
 		return si.tail
 	}
 	return 0
+}
+
+// WorkspaceIDs returns the workspaces that have a workspace stream in the log.
+func (l *Log) WorkspaceIDs() []api.WorkspaceID {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []api.WorkspaceID
+	for id := range l.index {
+		if ws, ok := strings.CutPrefix(string(id), "workspace:"); ok {
+			out = append(out, api.WorkspaceID(ws))
+		}
+	}
+	return out
 }
 
 // LastSummaryEnd returns the highest to_seq of any summary on streamID, or 0
