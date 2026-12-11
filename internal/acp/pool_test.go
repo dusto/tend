@@ -998,3 +998,77 @@ func TestAcquireForNewSessionPrefersIdleAtMax(t *testing.T) {
 		t.Errorf("hosted sessions = %v, want [1 3]", got)
 	}
 }
+
+// A single-slot remote runner must be released the moment its last session
+// stops, so another worktree can spawn against the same endpoint at once.
+func TestCloseWhenSessionlessFreesSlot(t *testing.T) {
+	sp := &spawner{}
+	p := NewPool(sp.fn, nil, Options{Max: 1, CloseWhenSessionless: func(id api.ProviderID) bool { return id == "codex" }})
+	t.Cleanup(func() { _ = p.Close() })
+
+	l := acquire(t, p, "")
+	proc := l.Process().(*fakeProc)
+	key := l.Key()
+	p.AddSession(key, proc)
+	p.AddSession(key, proc)
+	l.Release()
+
+	p.RemoveSession(key, proc)
+	select {
+	case <-proc.Done():
+		t.Fatal("process closed while a session remains")
+	default:
+	}
+	p.RemoveSession(key, proc)
+	select {
+	case <-proc.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("process not closed after last session removed")
+	}
+	// The freed slot is reusable immediately: a new acquire spawns afresh.
+	l2 := acquire(t, p, "s2")
+	defer l2.Release()
+	if l2.Process() == proc || sp.count() != 2 {
+		t.Errorf("slot not freed: spawned %d", sp.count())
+	}
+}
+
+// If the last session stops mid-turn, the process is closed when the turn ends.
+func TestCloseWhenSessionlessDefersWhileBusy(t *testing.T) {
+	sp := &spawner{}
+	p := NewPool(sp.fn, nil, Options{Max: 1, CloseWhenSessionless: func(api.ProviderID) bool { return true }})
+	t.Cleanup(func() { _ = p.Close() })
+
+	l := acquire(t, p, "s1")
+	proc := l.Process().(*fakeProc)
+	p.AddSession(l.Key(), proc)
+	p.RemoveSession(l.Key(), proc)
+	select {
+	case <-proc.Done():
+		t.Fatal("closed while a turn is in flight")
+	default:
+	}
+	l.Release()
+	select {
+	case <-proc.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("not closed after turn ended")
+	}
+}
+
+// Without the option, a sessionless process is kept (local providers).
+func TestSessionlessProcessKeptByDefault(t *testing.T) {
+	sp := &spawner{}
+	p := NewPool(sp.fn, nil, Options{Max: 1})
+	t.Cleanup(func() { _ = p.Close() })
+	l := acquire(t, p, "")
+	proc := l.Process().(*fakeProc)
+	p.AddSession(l.Key(), proc)
+	l.Release()
+	p.RemoveSession(l.Key(), proc)
+	select {
+	case <-proc.Done():
+		t.Fatal("process closed without CloseWhenSessionless")
+	case <-time.After(50 * time.Millisecond):
+	}
+}

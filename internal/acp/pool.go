@@ -93,6 +93,12 @@ type Options struct {
 	// process confined to worktree A is never reused for linked worktree B.
 	// Local providers (returning false) keep workspace-level reuse.
 	PartitionByWorktree func(api.ProviderID) bool
+	// CloseWhenSessionless, when non-nil and returning true for a provider,
+	// closes its process as soon as the last hosted session is removed (and no
+	// turn is in flight), instead of waiting for idle eviction. Remote runners
+	// with a single slot use this so another worktree can acquire the endpoint
+	// immediately.
+	CloseWhenSessionless func(api.ProviderID) bool
 }
 
 // Pool keeps long-lived ACP processes per {workspace, provider} and schedules
@@ -112,6 +118,7 @@ type Pool struct {
 	now                 func() time.Time
 	concurrent          func(api.ProviderID) bool
 	partitionByWorktree func(api.ProviderID) bool
+	closeSessionless    func(api.ProviderID) bool
 
 	mu     sync.Mutex
 	pools  map[Key]*keyPool
@@ -142,6 +149,7 @@ type procEntry struct {
 	// agent_error. Turns acquired without a session ("") are not tracked.
 	inflightSessions map[api.SessionID]int
 	sessions         int           // sessions hosted on this process; >0 blocks eviction
+	closeIdle        bool          // close once sessionless and idle (see Options.CloseWhenSessionless)
 	dead             chan struct{} // closed when the process leaves the pool
 }
 
@@ -199,6 +207,7 @@ func NewPool(spawn SpawnFunc, emit Emitter, opts Options) *Pool {
 		now:                 now,
 		concurrent:          concurrent,
 		partitionByWorktree: opts.PartitionByWorktree,
+		closeSessionless:    opts.CloseWhenSessionless,
 		pools:               make(map[Key]*keyPool),
 		janitorD:            make(chan struct{}),
 	}
@@ -433,7 +442,7 @@ func (p *Pool) RemoveSession(key Key, proc Process) { p.adjustSessions(key, proc
 
 func (p *Pool) adjustSessions(key Key, proc Process, delta int) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	var toClose Process
 	kp := p.pools[key]
 	if e := findEntry(kp, proc); e != nil {
 		e.sessions += delta
@@ -441,9 +450,27 @@ func (p *Pool) adjustSessions(key Key, proc Process, delta int) {
 			e.sessions = 0
 		}
 		if delta < 0 {
+			if e.sessions == 0 && p.closeSessionless != nil && p.closeSessionless(key.Provider) {
+				e.closeIdle = true
+				toClose = p.retireIfSessionlessLocked(e)
+			}
 			kp.broadcast()
 		}
 	}
+	p.mu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close() // the watcher removes the entry silently (retiring)
+	}
+}
+
+// retireIfSessionlessLocked marks e retiring and returns its process to close
+// when it is flagged closeIdle, hosts no sessions, and is not serving a turn.
+func (p *Pool) retireIfSessionlessLocked(e *procEntry) Process {
+	if !e.closeIdle || e.sessions > 0 || e.inflight > 0 || !e.live() {
+		return nil
+	}
+	e.retiring = true
+	return e.proc
 }
 
 // RunningFor reports how many live processes the pool holds for key (excluding
@@ -577,8 +604,8 @@ func (p *Pool) Close() error {
 
 func (p *Pool) release(key Key, e *procEntry, sessionID api.SessionID) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if e.removed {
+		p.mu.Unlock()
 		return
 	}
 	select {
@@ -587,15 +614,22 @@ func (p *Pool) release(key Key, e *procEntry, sessionID api.SessionID) {
 		// Leave the turn recorded: a turn usually ends because its process died
 		// (the call fails), and dropping it here would race the watcher out of
 		// emitting agent_error for this session.
+		p.mu.Unlock()
 		return
 	default:
 	}
 	e.end(sessionID)
+	var toClose Process
 	if e.inflight == 0 {
 		e.idleSince = p.now()
+		toClose = p.retireIfSessionlessLocked(e)
 	}
 	if kp := p.pools[key]; kp != nil {
 		kp.broadcast()
+	}
+	p.mu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close()
 	}
 }
 

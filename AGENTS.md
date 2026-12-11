@@ -45,7 +45,7 @@ These are deliberate. Do not introduce the rejected alternatives without an expl
 
 | Area | Choice | Not |
 |---|---|---|
-| Transport | bidirectional JSON-RPC 2.0 over Unix socket | gRPC / protobuf |
+| Transport | bidirectional JSON-RPC 2.0 over Unix socket for all local clients. gRPC + protobuf is permitted **only** on the `tendd` ↔ remote `tend-runner` boundary (`proto/tend/runner/v1`, ADR 0007) | gRPC / protobuf for editor/CLI/UI clients |
 | Wire contract | Go types in `api/` are the single source of truth; codegen → `schemas/`, `docs/api.md` | hand-maintained schemas |
 | CLI | `urfave/cli` v3 (`github.com/urfave/cli/v3`) | cobra |
 | Config | struct-based decoding (TOML for provider defs) | viper |
@@ -60,7 +60,7 @@ These are deliberate. Do not introduce the rejected alternatives without an expl
   `refactor: …`, `chore: …`, `docs: …`. Branch names `type/short-desc`
   (e.g. `refactor/rename-namespace-to-tend`). Never prefix with task keys.
 - **Branch + PR per task.** Reference the task in a `Refs: <id>` footer, not the subject.
-- **Layout:** `cmd/tendd`, `cmd/tend`, `internal/{rpc,acp,tasks,events,approvals,editor,pty,lsp,memory}`,
+- **Layout:** `cmd/tendd`, `cmd/tend`, `cmd/tend-runner`, `internal/{rpc,acp,tasks,events,approvals,editor,pty,lsp,memory}`,
   `api/` (wire-contract source of truth), `schemas/` + `docs/` (generated).
 
 ## Coding guidance (skill index)

@@ -69,10 +69,10 @@ func BridgeCommand() string {
 // mcpBridgeDeclaration builds the mcpServers entry that spawns the bridge for a
 // session: `tend mcp --socket <socket> --bridge <token>`. The bridge dials the
 // same daemon on socket and resolves token to the session it serves.
-func mcpBridgeDeclaration(socketPath, token string) (json.RawMessage, error) {
+func mcpBridgeDeclaration(command, socketPath, token string) (json.RawMessage, error) {
 	decl := mcpServerDecl{
 		Name:    "tend",
-		Command: BridgeCommand(),
+		Command: command,
 		Args:    []string{"mcp", "--socket", socketPath, "--bridge", token},
 		Env:     []mcpEnvVar{},
 	}
@@ -131,6 +131,24 @@ func (s *Service) SetBridgeSocket(path string) {
 // a sandbox). A resolver returning "" falls back to the SetBridgeSocket path.
 func (s *Service) SetBridgeSocketResolver(fn func(api.ProviderID) string) {
 	s.bridgeSocketFor = fn
+}
+
+// SetBridgeCommandResolver overrides the tend command declared to the MCP bridge
+// per provider, for providers whose bridge runs elsewhere (a remote runner's
+// pod, where the daemon's absolute path does not exist). A resolver returning ""
+// falls back to BridgeCommand.
+func (s *Service) SetBridgeCommandResolver(fn func(api.ProviderID) string) {
+	s.bridgeCommandFor = fn
+}
+
+// bridgeCommand returns the tend command embedded in mcpServers declarations.
+func (s *Service) bridgeCommand(provider api.ProviderID) string {
+	if s.bridgeCommandFor != nil {
+		if c := s.bridgeCommandFor(provider); c != "" {
+			return c
+		}
+	}
+	return BridgeCommand()
 }
 
 // bridgeSocketPath returns the socket path embedded in mcpServers declarations

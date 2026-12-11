@@ -119,7 +119,23 @@ type Provider struct {
 	// SandboxROBinds are extra absolute host paths mounted read-only at the same
 	// path inside the sandbox (for example a node install or credentials dir).
 	SandboxROBinds []string `toml:"sandbox_ro_binds"`
-	Enabled        bool     `toml:"enabled"`
+	// RunnerEndpoint is the tend-runner gRPC address (host:port) for
+	// sandbox = "remote". The connection uses mTLS (RunnerCertFile +
+	// RunnerKeyFile, trusting RunnerCAFile or the system roots) unless
+	// RunnerInsecure explicitly opts into plaintext for local testing.
+	RunnerEndpoint string `toml:"runner_endpoint"`
+	RunnerCAFile   string `toml:"runner_ca_file"`
+	RunnerCertFile string `toml:"runner_cert_file"`
+	RunnerKeyFile  string `toml:"runner_key_file"`
+	RunnerInsecure bool   `toml:"runner_insecure"`
+	// RunnerTendCommand is the tend CLI the remote provider launches for its MCP
+	// bridge, resolved on the runner (pod). Defaults to "tend" on the pod PATH;
+	// the daemon's own absolute tend path is never used for remote providers.
+	RunnerTendCommand string `toml:"runner_tend_command"`
+	// RunnerWorkerSocket is the tend-runner's --worker-socket path, which the
+	// pod's tend mcp bridge dials. Defaults to SandboxWorkerSocket.
+	RunnerWorkerSocket string `toml:"runner_worker_socket"`
+	Enabled            bool   `toml:"enabled"`
 	// ConcurrentTurns declares that one provider process handles concurrent
 	// session/prompt turns for different sessions (e.g. agy acp
 	// --process-per-session). When set, the daemon packs sessions onto shared
@@ -127,6 +143,26 @@ type Provider struct {
 	// process runs one turn at a time and sessions are spread across processes
 	// so their turns run in parallel.
 	ConcurrentTurns bool `toml:"concurrent_turns"`
+}
+
+// DefaultRunnerTendCommand is the bare tend command a remote provider runs for
+// its MCP bridge when runner_tend_command is unset.
+const DefaultRunnerTendCommand = "tend"
+
+// EffectiveRunnerTendCommand returns the tend command to run on the runner.
+func (p Provider) EffectiveRunnerTendCommand() string {
+	if p.RunnerTendCommand == "" {
+		return DefaultRunnerTendCommand
+	}
+	return p.RunnerTendCommand
+}
+
+// EffectiveRunnerWorkerSocket returns the runner's worker socket path.
+func (p Provider) EffectiveRunnerWorkerSocket() string {
+	if p.RunnerWorkerSocket == "" {
+		return SandboxWorkerSocket
+	}
+	return p.RunnerWorkerSocket
 }
 
 // EffectiveSandboxWriteMode returns the worktree write mode, defaulting an
@@ -156,6 +192,39 @@ func (c *Config) ConcurrentTurnsFor(id api.ProviderID) bool {
 	}
 	p, ok := c.Provider(string(id))
 	return ok && p.ConcurrentTurns
+}
+
+// validateRunner checks the remote-runner settings: they are required for
+// sandbox = "remote", forbidden otherwise, and the transport must be mTLS
+// unless runner_insecure is explicitly set.
+func (p Provider) validateRunner() error {
+	set := p.RunnerEndpoint != "" || p.RunnerCAFile != "" || p.RunnerCertFile != "" || p.RunnerKeyFile != "" || p.RunnerInsecure ||
+		p.RunnerTendCommand != "" || p.RunnerWorkerSocket != ""
+	if p.Sandbox != SandboxRemote {
+		if set {
+			return fmt.Errorf("config: provider %q: runner_* settings require sandbox = %q", p.ID, SandboxRemote)
+		}
+		return nil
+	}
+	if p.RunnerEndpoint == "" {
+		return fmt.Errorf("config: provider %q: runner_endpoint is required with sandbox = %q", p.ID, SandboxRemote)
+	}
+	if p.CwdMode == CwdInherit {
+		return fmt.Errorf("config: provider %q: cwd_mode %q is not allowed with sandbox = %q (use %q)", p.ID, CwdInherit, SandboxRemote, CwdWorkspace)
+	}
+	if p.RunnerWorkerSocket != "" && !filepath.IsAbs(p.RunnerWorkerSocket) {
+		return fmt.Errorf("config: provider %q: runner_worker_socket %q must be an absolute path", p.ID, p.RunnerWorkerSocket)
+	}
+	if p.RunnerInsecure {
+		if p.RunnerCAFile != "" || p.RunnerCertFile != "" || p.RunnerKeyFile != "" {
+			return fmt.Errorf("config: provider %q: runner_insecure cannot be combined with TLS files", p.ID)
+		}
+		return nil
+	}
+	if p.RunnerCertFile == "" || p.RunnerKeyFile == "" {
+		return fmt.Errorf("config: provider %q: mTLS requires runner_cert_file and runner_key_file (or set runner_insecure = true for local testing)", p.ID)
+	}
+	return nil
 }
 
 // Parse decodes TEND configuration from TOML and validates the provider
@@ -261,6 +330,9 @@ func (c *Config) validate() error {
 		case "", SandboxNetworkAllow, SandboxNetworkNone:
 		default:
 			return fmt.Errorf("config: provider %q: invalid sandbox_network %q", p.ID, p.SandboxNetwork)
+		}
+		if err := p.validateRunner(); err != nil {
+			return err
 		}
 		for _, b := range p.SandboxROBinds {
 			if !filepath.IsAbs(b) {

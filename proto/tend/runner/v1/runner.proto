@@ -1,0 +1,122 @@
+// Remote runner transport between tendd and a tend-runner (ADR 0007).
+//
+// This contract is deliberately narrow: it carries ACP JSON-RPC frames for one
+// provider process and reverse MCP tool calls from the runner back to tendd. It
+// is NOT a client contract; editor/CLI/UI clients keep speaking JSON-RPC 2.0
+// over tend.sock. tendd dials the runner (gRPC over HTTP/2 + mTLS), so the
+// runner never needs an inbound path back to the developer machine: tool calls
+// are reverse-tunnelled over the same OpenSession stream.
+syntax = "proto3";
+
+package tend.runner.v1;
+
+option go_package = "github.com/dusto/tend/gen/tend/runner/v1;runnerv1";
+
+service RunnerService {
+  // Health reports runner readiness, version, and available providers.
+  rpc Health(HealthRequest) returns (HealthResponse);
+
+  // OpenSession runs one ACP provider process on the runner. The first client
+  // message must be an init; the runner answers with ready (or exit on
+  // failure). After that both directions relay ACP frames, and the runner may
+  // send tool_call messages that tendd answers with tool_result messages.
+  rpc OpenSession(stream OpenSessionRequest) returns (stream OpenSessionResponse);
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  string version = 1;
+  // Provider commands the runner will launch (its allowlist).
+  repeated string providers = 2;
+  // Isolation the runner provides, e.g. "none" or "gvisor".
+  string sandbox_kind = 3;
+}
+
+// OpenSessionRequest is a tendd -> runner message.
+message OpenSessionRequest {
+  oneof message {
+    SessionInit init = 1;
+    ACPFrame acp = 2;
+    ToolResult tool_result = 3;
+  }
+}
+
+// OpenSessionResponse is a runner -> tendd message.
+message OpenSessionResponse {
+  oneof message {
+    SessionReady ready = 1;
+    ACPFrame acp = 2;
+    ToolCall tool_call = 3;
+    ToolConnClose tool_conn_close = 4;
+    SessionExit exit = 5;
+  }
+}
+
+// SessionInit starts the provider process. It must be the first message.
+message SessionInit {
+  // Provider id from tendd's config (informational/logging).
+  string provider = 1;
+  // Executable to launch. Must be in the runner's provider allowlist.
+  string command = 2;
+  repeated string args = 3;
+  // Extra environment entries as K=V.
+  repeated string env = 4;
+  // Pool key identity, for runner-side logging.
+  string session_id = 5;
+  // Worktree path relative to the runner's worktree root ("" = the root).
+  string worktree_rel_root = 6;
+}
+
+// SessionReady acknowledges a started provider process.
+message SessionReady {
+  // Absolute worktree root on the runner; tendd uses it for URI translation.
+  string worktree_root = 1;
+}
+
+// ACPFrame is one raw ACP JSON-RPC 2.0 message (a single JSON value, without
+// the trailing newline used on provider stdio).
+message ACPFrame {
+  bytes data = 1;
+}
+
+// ToolCall is a reverse call from the runner's tend mcp bridge. tendd
+// authorizes it through its scoped worker handler (the bridge presents its
+// bridge token via mcp.resolve) after translating worktree paths.
+message ToolCall {
+  // Correlates the matching ToolResult; unique within one session.
+  uint64 call_id = 1;
+  // Identifies the runner-local connection (one tend mcp bridge process). tendd
+  // keeps one worker handler per conn_id, so each bridge binds to its own
+  // session through mcp.resolve and bridge-token authorization.
+  uint64 conn_id = 2;
+  // JSON-RPC method (daemon.hello, mcp.resolve, file.*, lsp.*, memory.*, collab.*).
+  string method = 3;
+  // JSON-encoded params; runner-side worktree paths.
+  bytes params = 4;
+}
+
+// ToolConnClose tells tendd a runner-local tool connection has closed.
+message ToolConnClose {
+  uint64 conn_id = 1;
+}
+
+// ToolResult answers a ToolCall.
+message ToolResult {
+  uint64 call_id = 1;
+  // JSON-encoded result; runner-side worktree paths. Empty when error is set.
+  bytes result = 2;
+  ToolError error = 3;
+}
+
+message ToolError {
+  int32 code = 1;
+  string message = 2;
+}
+
+// SessionExit is the last runner message: the provider process ended.
+message SessionExit {
+  int32 exit_code = 1;
+  // Non-empty when the session ended abnormally or failed to start.
+  string error = 2;
+}
