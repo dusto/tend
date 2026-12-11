@@ -28,6 +28,23 @@ contracts at the tag in `.architecture-version`.
 | Contracts this repo implements | `design/contracts/daemon-jsonrpc.md`, `worker-socket.md`, `runner-grpc.md` (**provider**) at `.architecture-version` |
 | Work tracking (beads) | `BEADS_DIR=../tend-planning/.beads bd ...` (label `repo:tend`) |
 
+## Engineering & Token Discipline (Strict)
+
+### 1. Code Like a Lazy Senior Dev (Minimal Diffs)
+* **Reuse before writing.** Search the repo (`rg`) for existing helpers, types, and patterns before creating new ones.
+* **No speculative abstractions.** Do not add wrappers, interfaces, feature flags, config knobs, or error handlers for hypothetical future cases. Solve only the stated problem.
+* **Touch the fewest lines possible.** Keep diffs small and local. Do not reformat, rename, or "clean up" unrelated code nearby.
+* **Delete over add.** If a requirement can be met by removing or simplifying existing code rather than adding a new branch, do that.
+
+### 2. Context & Tool Hygiene (Zero-Bloat Reads)
+* **Read surgical slices, never whole files.** Locate targets with `rg -n` first, then read only `±30` lines around the match. Never re-read a file already in context unless you edited it.
+* **Map structure before content.** List file paths or symbol signatures before opening files.
+* **Filter noisy CLI output at the shell.** Never dump raw logs from `git`, `kubectl`, `docker`, `terraform`, builds, or test suites into context. Pipe through `rg`, `head`, `tail`, `jq`, or use quiet/summary flags (`-q`, `--short`, `--stat`) so only failures and diffs enter context.
+
+### 3. Execution & Output Style
+* **Fail fast.** If an approach fails twice with the same error, stop guessing and report the exact blocker.
+* **Be terse.** No preamble, no post-edit walkthroughs, and no restating what the diff already shows. Output only the root cause, the minimal change, or direct questions.
+
 ## Dev commands
 
 ```sh
