@@ -1,6 +1,6 @@
 # tend-runner on Kubernetes + gVisor
 
-Runs the remote ACP runner (ADR 0007, `docs/adr/0007-grpc-runner-transport.md`) in a hardened
+Runs the remote ACP runner (G-0007 R4) in a hardened
 pod: gVisor (`runtimeClassName: gvisor`), non-root UID 10001, read-only rootfs, no service
 account token, default-deny `NetworkPolicy`, and mandatory mTLS.
 

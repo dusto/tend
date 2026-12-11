@@ -3,7 +3,7 @@ package mcp
 import "encoding/json"
 
 // EditorTools returns the editor tools tend advertises to an agent (see
-// docs/adr/0004): read_buffer, open_buffer, write_buffer, edit_buffer.
+// T-0001): read_buffer, open_buffer, write_buffer, edit_buffer.
 //
 // write_buffer and edit_buffer are SUPERVISED: they run through the daemon's
 // change-set -> approval flow, so proposing one asks for the user's approval

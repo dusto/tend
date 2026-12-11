@@ -11,6 +11,23 @@ TEND (Tasked Editor-Native Delegation): a local-first, supervised Neovim AI work
 approvals, and editor/pane/LSP tool services. The Neovim plugin (`tend.nvim`) and the CLI
 talk to the daemon over a **bidirectional JSON-RPC 2.0 Unix socket**.
 
+## Architecture, ADRs & Specs
+
+This repo follows the shared rules in
+`../tend-planning/agents/shared-rules.md`. Read them first; they are not repeated
+here. Keep `../tend-planning` on `main` (ADRs are append-only); read cross-repo
+contracts at the tag in `.architecture-version`.
+
+| What | Where |
+|------|-------|
+| This repo's ADRs (prefix `T`) | `../tend-planning/adr/tend/`: cite `T-NNNN Rn` |
+| Global ADRs | `../tend-planning/adr/global/`: cite `G-NNNN Rn` |
+| New ADRs | PR in `tend-planning`, **never** in this repo (G-0001 R1) |
+| Living specs | `openspec/specs/` |
+| In-flight changes | `openspec/changes/` |
+| Contracts this repo implements | `design/contracts/daemon-jsonrpc.md`, `worker-socket.md`, `runner-grpc.md` (**provider**) at `.architecture-version` |
+| Work tracking (beads) | `BEADS_DIR=../tend-planning/.beads bd ...` (label `repo:tend`) |
+
 ## Dev commands
 
 ```sh
@@ -37,6 +54,7 @@ go vet ./...                   # no findings
 gofmt -l .                     # output must be empty
 golangci-lint run              # 0 issues
 go generate ./... && git diff --exit-code schemas/ docs/api.md   # no codegen drift
+../tend-planning/scripts/check-adr-refs.sh .                     # no local ADRs; valid citations
 ```
 
 ## Tech choices (ADR)
@@ -45,7 +63,7 @@ These are deliberate. Do not introduce the rejected alternatives without an expl
 
 | Area | Choice | Not |
 |---|---|---|
-| Transport | bidirectional JSON-RPC 2.0 over Unix socket for all local clients. gRPC + protobuf is permitted **only** on the `tendd` ↔ remote `tend-runner` boundary (`proto/tend/runner/v1`, ADR 0007) | gRPC / protobuf for editor/CLI/UI clients |
+| Transport | bidirectional JSON-RPC 2.0 over Unix socket for all local clients. gRPC + protobuf is permitted **only** on the `tendd` ↔ remote `tend-runner` boundary (`proto/tend/runner/v1`, G-0007 R1, G-0007 R4) | gRPC / protobuf for editor/CLI/UI clients |
 | Wire contract | Go types in `api/` are the single source of truth; codegen → `schemas/`, `docs/api.md` | hand-maintained schemas |
 | CLI | `urfave/cli` v3 (`github.com/urfave/cli/v3`) | cobra |
 | Config | struct-based decoding (TOML for provider defs) | viper |

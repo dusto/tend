@@ -108,7 +108,7 @@ func (s *Session) Status() api.SessionStatus {
 
 // HasTask reports whether a task is bound to the session. It is optional
 // metadata for attribution, not a gate: a mutation is supervised by its approval,
-// not by task association (ADR 0006), so a task-less session may still edit files
+// not by task association (T-0002 R1), so a task-less session may still edit files
 // and run commands (each approved). Task is immutable after Create, so this needs
 // no lock.
 func (s *Session) HasTask() bool {

@@ -1,4 +1,4 @@
-// Command tend-runner is the remote ACP runner: a gRPC server (ADR 0007) that
+// Command tend-runner is the remote ACP runner: a gRPC server (G-0007 R4) that
 // tendd dials to execute an allowlisted ACP provider inside a pod or container,
 // relaying ACP frames and reverse-tunnelling MCP tool calls over the stream.
 package main
@@ -133,7 +133,7 @@ func serverCredentials(certFile, keyFile, clientCA string, insecureOK bool) (cre
 		return nil, errors.New("tend-runner: --insecure cannot be combined with TLS flags")
 	}
 	if clientCA == "" {
-		return nil, errors.New("tend-runner: --tls-client-ca is required with --tls-cert/--tls-key: the runner executes providers and must verify client certificates (mTLS, ADR 0007)")
+		return nil, errors.New("tend-runner: --tls-client-ca is required with --tls-cert/--tls-key: the runner executes providers and must verify client certificates (mTLS, G-0007 R4)")
 	}
 	if certFile == "" || keyFile == "" {
 		return nil, errors.New("tend-runner: --tls-cert and --tls-key must be set together")
