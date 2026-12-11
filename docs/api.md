@@ -122,6 +122,24 @@ Schemas live under `schemas/` (`methods/<name>.params.json` / `.result.json`, `e
   - Params: `PaneCloseParams` · Result: `PaneCloseResult`
 - **`pane.run`** — Run a command in a pane (approval-gated; task association optional); output arrives on the pane stream.
   - Params: `PaneRunParams` · Result: `PaneRunResult`
+- **`collab.open`** — Open (or refresh) a worktree-bounded Markdown document for live multi-agent collaboration: parses its sections (headings and @tend directive fences) or takes the editor's anchors, and returns the document snapshot with its doc stream id.
+  - Params: `CollabOpenParams` · Result: `CollabDocState`
+- **`collab.close`** — Stop collaboration on a document, discarding its pending proposals, comments, and leases.
+  - Params: `CollabCloseParams` · Result: `CollabCloseResult`
+- **`collab.status`** — Return an open collaborative document's snapshot: modes, sections with owners and states, proposals, and comments. With a session id, the uri must lie inside that session's worktree.
+  - Params: `CollabStatusParams` · Result: `CollabDocState`
+- **`collab.set_mode`** — Set a collaborative document's default apply mode (staged | direct | gated).
+  - Params: `CollabSetModeParams` · Result: `CollabDocState`
+- **`collab.sync_anchors`** — Replace a document's section geometry with the editor's live extmark-tracked anchors, keeping daemon-owned lease/progress state for sections whose id persists.
+  - Params: `CollabSyncAnchorsParams` · Result: `CollabSyncAnchorsResult`
+- **`collab.write_section`** — Submit an agent's rewrite of one section. Refused while another session holds the section's lease. Staged mode stores a pending proposal; direct mode patches the live buffer (falling back to a proposal on conflict); gated mode patches after approval. Emits collab_* events on the doc stream.
+  - Params: `CollabWriteSectionParams` · Result: `CollabWriteSectionResult`
+- **`collab.resolve_proposal`** — Accept (patch into the live buffer) or reject (with optional feedback) a pending section proposal. A conflicting accept leaves the proposal pending and reports why.
+  - Params: `CollabResolveProposalParams` · Result: `CollabResolveProposalResult`
+- **`collab.post_comment`** — Post an agent's review comment on a document section; emits collab_comment_added.
+  - Params: `CollabPostCommentParams` · Result: `CollabComment`
+- **`collab.set_status`** — Report an agent's progress on a section (queued/working/staged/needs_input/done/error). working/needs_input take the section's soft lease (refused while another session holds it); other states release it. Emits collab_agent_status.
+  - Params: `CollabSetStatusParams` · Result: `CollabSetStatusResult`
 
 ### daemon → bound editor
 
@@ -189,6 +207,16 @@ Schemas live under `schemas/` (`methods/<name>.params.json` / `.result.json`, `e
   - Payload: `ApprovalResolved`
 - **`artifact_written`** (`session` stream) — A file was written or edited through the editor tools and applied. Carries the change's unified diff and the new content, so a client can render the result inline — a diff of the change, or the content rendered by type (markdown, code, SVG, a mermaid diagram) — rather than only noting that a file changed. Content is omitted (truncated set) above a size cap, in which case read_buffer can fetch it.
   - Payload: `ArtifactWritten`
+- **`collab_agent_status`** (`doc` stream) — An agent's work state on a collaborative document section changed (queued/working/staged/needs_input/done/error), with its soft lease owner. Delivered on the document's doc stream.
+  - Payload: `CollabAgentStatusEvent`
+- **`collab_comment_added`** (`doc` stream) — An agent posted a review comment on a document section. Delivered on the doc stream.
+  - Payload: `CollabCommentEvent`
+- **`collab_proposal_created`** (`doc` stream) — An agent's section rewrite was staged as a pending proposal (staged mode, or a direct write that fell back on conflict); carries the full proposal including its diff. Delivered on the doc stream.
+  - Payload: `CollabProposalEvent`
+- **`collab_proposal_resolved`** (`doc` stream) — A pending proposal was accepted (and applied) or rejected (with optional feedback). Delivered on the doc stream.
+  - Payload: `CollabProposalResolvedEvent`
+- **`collab_section_applied`** (`doc` stream) — New section text landed in the live buffer (a direct/gated write or an accepted proposal); carries the section's new hash. Delivered on the doc stream.
+  - Payload: `CollabSectionAppliedEvent`
 - **`memory_searched`** (`workspace` stream) — A workspace's memories were searched (memory.search), so a supervisor can see what an agent recalled. Repo-wide: delivered on the workspace stream.
   - Payload: `MemorySearched`
 - **`memory_written`** (`workspace` stream) — A memory entry was created or updated (memory.write). Repo-wide: delivered on the workspace stream.

@@ -83,6 +83,98 @@ func EditorTools() []Tool {
 	}
 }
 
+// DocTools returns the section-scoped collaborative-document tools: doc_outline,
+// doc_read_section, doc_write_section, doc_post_comment, doc_set_status. They
+// address a document open for live collaboration (collab.open) by stable
+// section id rather than drifting line numbers; a write lands per the
+// document's apply mode (staged proposal, direct live-buffer patch, or gated).
+func DocTools() []Tool {
+	return []Tool{
+		{
+			Name:        "doc_outline",
+			Title:       "Document outline",
+			Description: "Outline a document open for live collaboration: its sections (section_id, heading, line range, delegated role/provider, current owner and state), apply mode, and pending proposals. Call this first to find the section_id you were delegated.",
+			InputSchema: schema(`{
+				"type": "object",
+				"properties": {
+					"uri": { "type": "string", "description": "file:// URI of the collaborative document" }
+				},
+				"required": ["uri"],
+				"additionalProperties": false
+			}`),
+		},
+		{
+			Name:        "doc_read_section",
+			Title:       "Read document section",
+			Description: "Read one section of a collaborative document from the user's live buffer (including unsaved edits). Returns the section's exact content, its section_hash (pass it to doc_write_section as base_section_hash), its current line range, and the document outline for context.",
+			InputSchema: schema(`{
+				"type": "object",
+				"properties": {
+					"uri": { "type": "string", "description": "file:// URI of the collaborative document" },
+					"section_id": { "type": "string", "description": "section id from doc_outline" }
+				},
+				"required": ["uri", "section_id"],
+				"additionalProperties": false
+			}`),
+		},
+		{
+			Name:        "doc_write_section",
+			Title:       "Write document section",
+			Description: "Replace one section's body in a collaborative document. new_text replaces only that section (not the heading or other sections). Depending on the document's mode it is applied to the live buffer directly, staged as a proposal the user accepts or rejects, or sent for approval; a write to a section another agent is working on is refused. Use the section_hash from doc_read_section as base_section_hash so edits the user made meanwhile are never overwritten (a conflicting write is staged instead).",
+			InputSchema: schema(`{
+				"type": "object",
+				"properties": {
+					"uri": { "type": "string", "description": "file:// URI of the collaborative document" },
+					"section_id": { "type": "string", "description": "section id from doc_outline" },
+					"new_text": { "type": "string", "description": "the section's full new body" },
+					"base_section_hash": { "type": "string", "description": "section_hash returned by doc_read_section" },
+					"summary": { "type": "string", "description": "one-line summary of the change, shown to the user" }
+				},
+				"required": ["uri", "section_id", "new_text", "base_section_hash"],
+				"additionalProperties": false
+			}`),
+		},
+		{
+			Name:        "doc_post_comment",
+			Title:       "Comment on document section",
+			Description: "Post a review comment on a collaborative document section without changing its text (e.g. a concern, question, or suggestion for the user or another agent).",
+			InputSchema: schema(`{
+				"type": "object",
+				"properties": {
+					"uri": { "type": "string", "description": "file:// URI of the collaborative document" },
+					"section_id": { "type": "string", "description": "section id from doc_outline" },
+					"body": { "type": "string", "description": "the comment text" },
+					"severity": { "type": "string", "enum": ["info", "warning", "error"], "description": "how important the comment is (default info)" }
+				},
+				"required": ["uri", "section_id", "body"],
+				"additionalProperties": false
+			}`),
+		},
+		{
+			Name:        "doc_set_status",
+			Title:       "Set document section status",
+			Description: "Report your progress on a collaborative document section so the user and other agents see it. Set working when you start (this claims the section; it fails if another agent holds it), needs_input when blocked on the user, and done or error when finished.",
+			InputSchema: schema(`{
+				"type": "object",
+				"properties": {
+					"uri": { "type": "string", "description": "file:// URI of the collaborative document" },
+					"section_id": { "type": "string", "description": "section id from doc_outline" },
+					"state": { "type": "string", "enum": ["queued", "working", "staged", "needs_input", "done", "error"], "description": "your state on the section" },
+					"message": { "type": "string", "description": "short status line shown to the user" }
+				},
+				"required": ["uri", "section_id", "state"],
+				"additionalProperties": false
+			}`),
+		},
+	}
+}
+
+// AllTools returns every tool the tend MCP bridge advertises: the editor tools
+// followed by the collaborative-document tools.
+func AllTools() []Tool {
+	return append(EditorTools(), DocTools()...)
+}
+
 // schema parses a JSON-Schema literal into a RawMessage, panicking on a
 // malformed literal — the schemas are compile-time constants, so a bad one is a
 // programmer error that should fail fast in tests.

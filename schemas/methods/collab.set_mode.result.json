@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "CollabAnchor": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "heading": {
+          "type": "string"
+        },
+        "level": {
+          "type": "integer"
+        },
+        "start_line": {
+          "type": "integer"
+        },
+        "end_line": {
+          "type": "integer"
+        },
+        "role": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "prompt_hash": {
+          "type": "string"
+        },
+        "section_hash": {
+          "type": "string"
+        },
+        "owner_session_id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "status_message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "id",
+        "start_line",
+        "end_line",
+        "section_hash"
+      ]
+    },
+    "CollabComment": {
+      "properties": {
+        "comment_id": {
+          "type": "string"
+        },
+        "uri": {
+          "type": "string"
+        },
+        "section_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "comment_id",
+        "uri",
+        "section_id",
+        "body"
+      ]
+    },
+    "CollabProposal": {
+      "properties": {
+        "proposal_id": {
+          "type": "string"
+        },
+        "uri": {
+          "type": "string"
+        },
+        "section_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "base_section_hash": {
+          "type": "string"
+        },
+        "new_text": {
+          "type": "string"
+        },
+        "diff": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "feedback": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "proposal_id",
+        "uri",
+        "section_id",
+        "session_id",
+        "new_text",
+        "status"
+      ]
+    }
+  },
+  "properties": {
+    "uri": {
+      "type": "string"
+    },
+    "workspace_id": {
+      "type": "string"
+    },
+    "stream_id": {
+      "type": "string"
+    },
+    "apply_mode": {
+      "type": "string"
+    },
+    "trigger_mode": {
+      "type": "string"
+    },
+    "anchors": {
+      "items": {
+        "$ref": "#/$defs/CollabAnchor"
+      },
+      "type": "array"
+    },
+    "proposals": {
+      "items": {
+        "$ref": "#/$defs/CollabProposal"
+      },
+      "type": "array"
+    },
+    "comments": {
+      "items": {
+        "$ref": "#/$defs/CollabComment"
+      },
+      "type": "array"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "uri",
+    "workspace_id",
+    "stream_id",
+    "apply_mode",
+    "trigger_mode",
+    "anchors",
+    "proposals",
+    "comments"
+  ]
+}

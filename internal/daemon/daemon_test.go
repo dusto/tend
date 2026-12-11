@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -244,6 +245,64 @@ func TestFileReadWired(t *testing.T) {
 	var rpcErr *rpc.Error
 	if !errors.As(err, &rpcErr) || rpcErr.Code != rpc.CodeInvalidParams {
 		t.Fatalf("err = %v, want invalid-params rpc error", err)
+	}
+}
+
+// collab.open parses a worktree document and publishes its doc stream;
+// collab.status reads it back; a session-scoped write to an unknown session is
+// rejected at the service (proving routing), not method-not-found.
+func TestCollabMethodsWired(t *testing.T) {
+	srv, path := newServer(t)
+	go func() { _ = srv.Serve() }()
+	t.Cleanup(srv.Shutdown)
+
+	repo := initRepo(t)
+	doc := filepath.Join(repo, "adr.md")
+	if err := os.WriteFile(doc, []byte("# Decision\nTBD\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client := dial(t, path)
+	var ws api.WorkspaceInfo
+	if err := client.Call(testCtx(t), "workspace.open", api.WorkspaceOpenParams{Dir: repo}, &ws); err != nil {
+		t.Fatalf("workspace.open: %v", err)
+	}
+	uri := "file://" + doc
+	var opened api.CollabDocState
+	if err := client.Call(testCtx(t), "collab.open", api.CollabOpenParams{
+		WorkspaceID: ws.WorkspaceID, WorktreeRoot: ws.WorktreeRoot, URI: uri,
+	}, &opened); err != nil {
+		t.Fatalf("collab.open: %v", err)
+	}
+	if len(opened.Anchors) != 1 || opened.Anchors[0].ID != "sec-decision" || opened.ApplyMode != api.CollabApplyStaged {
+		t.Fatalf("opened = %+v", opened)
+	}
+	if scope, ok := opened.StreamID.Scope(); !ok || scope != api.ScopeDoc {
+		t.Errorf("stream %q is not a doc stream", opened.StreamID)
+	}
+	var sub api.EventsSubscribeResult
+	if err := client.Call(testCtx(t), "events.subscribe", api.EventsSubscribeParams{StreamID: opened.StreamID}, &sub); err != nil {
+		t.Fatalf("events.subscribe doc stream: %v", err)
+	}
+	var st api.CollabDocState
+	if err := client.Call(testCtx(t), "collab.status", api.CollabStatusParams{URI: uri}, &st); err != nil {
+		t.Fatalf("collab.status: %v", err)
+	}
+	if st.StreamID != opened.StreamID {
+		t.Errorf("status stream = %q, want %q", st.StreamID, opened.StreamID)
+	}
+	err := client.Call(testCtx(t), "collab.write_section", api.CollabWriteSectionParams{
+		SessionID: "nope", URI: uri, SectionID: "sec-decision", NewText: "x",
+	}, nil)
+	var rpcErr *rpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpc.CodeInvalidParams {
+		t.Fatalf("write_section unknown session err = %v, want invalid-params", err)
+	}
+	// A uri outside the worktree is refused.
+	err = client.Call(testCtx(t), "collab.open", api.CollabOpenParams{
+		WorkspaceID: ws.WorkspaceID, WorktreeRoot: ws.WorktreeRoot, URI: "file:///etc/hosts",
+	}, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != rpc.CodeInvalidParams {
+		t.Fatalf("outside-worktree open err = %v, want invalid-params", err)
 	}
 }
 

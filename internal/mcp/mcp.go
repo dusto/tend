@@ -185,6 +185,7 @@ const serverInstructions = "These tools operate on files through the user's live
 	"- read_buffer to read a file as the editor sees it, including unsaved buffer edits (prefer over reading disk).\n" +
 	"- open_buffer whenever asked to open, show, or bring up a file in the editor — do NOT run the editor yourself (e.g. `nvim --remote`) or probe for editor sockets.\n" +
 	"- write_buffer / edit_buffer for edits: they are supervised — the user reviews a diff and it applies to the live buffer on approval (prefer over writing files directly).\n" +
+	"- doc_outline / doc_read_section / doc_write_section for a document open for live collaboration: address sections by their stable section_id (never line numbers), and write only the section you were delegated; doc_post_comment and doc_set_status report review notes and progress.\n" +
 	"Fall back to direct filesystem access only when these do not apply (e.g. a file the user is not editing, or no editor is attached)."
 
 func (s *Server) initializeResult() map[string]any {

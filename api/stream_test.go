@@ -11,6 +11,7 @@ func TestStreamConstructors(t *testing.T) {
 		{PaneStream("p1"), "pane:p1"},
 		{WorkspaceStream("/repo/.git"), "workspace:/repo/.git"},
 		{WorktreeStream("/repo/.git", "abc123"), "worktree:/repo/.git:abc123"},
+		{DocStream("/repo/.git", "d0c"), "doc:/repo/.git:d0c"},
 	}
 	for _, c := range cases {
 		if c.got != c.want {
@@ -29,6 +30,8 @@ func TestStreamScope(t *testing.T) {
 		{PaneStream("p1"), ScopePane, true},
 		{WorkspaceStream("w"), ScopeWorkspace, true},
 		{WorktreeStream("w", "t"), ScopeWorktree, true},
+		{DocStream("w", "h"), ScopeDoc, true},
+		{"doc", "", false},
 		{"bogus:x", "", false},
 		{"", "", false},
 	}

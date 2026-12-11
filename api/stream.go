@@ -8,6 +8,7 @@ const (
 	streamPane      = "pane:"
 	streamWorkspace = "workspace:"
 	streamWorktree  = "worktree:"
+	streamDoc       = "doc:"
 )
 
 // SessionStream is the stream id for a session's events.
@@ -27,6 +28,15 @@ func WorktreeStream(ws WorkspaceID, wt WorktreeID) StreamID {
 	return StreamID(streamWorktree + string(ws) + ":" + string(wt))
 }
 
+// DocStream is the stream id for a collaborative document's events (agent
+// status, staged proposals, applied sections, comments). docHash is a stable
+// short hash of the document's canonical path, so the id is unambiguous within a
+// workspace and stable across restarts; a peer client (e.g. a live preview)
+// subscribes to it to follow one document.
+func DocStream(ws WorkspaceID, docHash string) StreamID {
+	return StreamID(streamDoc + string(ws) + ":" + docHash)
+}
+
 // Scope returns the event scope a stream id belongs to, and false if the id does
 // not match a known stream form.
 func (s StreamID) Scope() (EventScope, bool) {
@@ -39,6 +49,8 @@ func (s StreamID) Scope() (EventScope, bool) {
 		return ScopeWorktree, true
 	case strings.HasPrefix(string(s), streamWorkspace):
 		return ScopeWorkspace, true
+	case strings.HasPrefix(string(s), streamDoc):
+		return ScopeDoc, true
 	}
 	return "", false
 }
