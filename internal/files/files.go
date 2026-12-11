@@ -324,7 +324,7 @@ func (s *Service) mutate(ctx context.Context, sessionID api.SessionID, uri strin
 	unified := diff.Unified(string(st.content), string(newContent))
 	// Snapshots are captured at proposal time, so the set is reviewable via
 	// file.diff even while pending or after a denial.
-	s.snapshots.record(csid, sessionID, []changeSetFile{{
+	s.snapshots.record(csid, sessionID, sess.InstanceID, []changeSetFile{{
 		uri: uri, before: string(st.content), after: string(newContent), diff: unified,
 	}})
 	detail, _ := json.Marshal(api.ApprovalDetail{
@@ -386,13 +386,24 @@ func (s *Service) Diff(_ context.Context, p api.FileDiffParams) (api.FileDiffRes
 // it is reviewable through file.diff like a file.patch proposal. It is recorded
 // as not applied; MarkExternalApplied records the apply.
 func (s *Service) RecordExternalSnapshot(id api.ChangeSetID, sessionID api.SessionID, uri, before, after, unified string) {
-	s.snapshots.record(id, sessionID, []changeSetFile{{uri: uri, before: before, after: after, diff: unified}})
+	var instanceID uint64
+	if sess, ok := s.sessions.Get(sessionID); ok {
+		instanceID = sess.InstanceID
+	}
+	s.snapshots.record(id, sessionID, instanceID, []changeSetFile{{uri: uri, before: before, after: after, diff: unified}})
 }
 
 // MarkExternalApplied records that an externally proposed change set (see
 // RecordExternalSnapshot) landed on uri. An unknown or evicted id is ignored.
 func (s *Service) MarkExternalApplied(id api.ChangeSetID, uri string) {
 	s.snapshots.setApplied(id, true, map[string]bool{uri: true})
+}
+
+// ChangeSetSession returns the session id and instance id that own change set
+// id, if retained. Used by the scoped worker socket to ensure a worker only
+// inspects diffs for its own bound session instance.
+func (s *Service) ChangeSetSession(id api.ChangeSetID) (api.SessionID, uint64, bool) {
+	return s.snapshots.owner(id)
 }
 
 // readCurrent returns the file's current state, preferring the editor's live

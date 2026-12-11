@@ -25,6 +25,29 @@ const (
 	CwdInherit CwdMode = "inherit"
 )
 
+// SandboxMode selects how an ACP provider process is isolated.
+type SandboxMode string
+
+const (
+	// SandboxNone runs the provider directly as a local child process.
+	SandboxNone SandboxMode = "none"
+	// SandboxBwrap runs the provider inside a local bubblewrap sandbox.
+	SandboxBwrap SandboxMode = "bwrap"
+	// SandboxRemote delegates provider execution to a remote tend-runner over gRPC.
+	SandboxRemote SandboxMode = "remote"
+)
+
+// SandboxWriteMode controls whether a sandboxed provider can write directly to
+// the worktree on disk.
+type SandboxWriteMode string
+
+const (
+	// SandboxWriteRO mounts the worktree read-only so edits go through tend mcp.
+	SandboxWriteRO SandboxWriteMode = "ro"
+	// SandboxWriteRW mounts the worktree read-write.
+	SandboxWriteRW SandboxWriteMode = "rw"
+)
+
 // Config is the parsed TEND configuration file. It aggregates the daemon's
 // configurable sections: the ACP providers and the task sources.
 type Config struct {
@@ -73,12 +96,14 @@ type Settings struct {
 // Provider is a generic ACP provider definition (one [[acp.providers]] entry):
 // any ACP server is described by these fields without per-provider code.
 type Provider struct {
-	ID      string   `toml:"id"`
-	Command string   `toml:"command"`
-	Args    []string `toml:"args"`
-	Env     []string `toml:"env"`
-	CwdMode CwdMode  `toml:"cwd_mode"`
-	Enabled bool     `toml:"enabled"`
+	ID               string           `toml:"id"`
+	Command          string           `toml:"command"`
+	Args             []string         `toml:"args"`
+	Env              []string         `toml:"env"`
+	CwdMode          CwdMode          `toml:"cwd_mode"`
+	Sandbox          SandboxMode      `toml:"sandbox"`
+	SandboxWriteMode SandboxWriteMode `toml:"sandbox_write_mode"`
+	Enabled          bool             `toml:"enabled"`
 	// ConcurrentTurns declares that one provider process handles concurrent
 	// session/prompt turns for different sessions (e.g. agy acp
 	// --process-per-session). When set, the daemon packs sessions onto shared
@@ -86,6 +111,15 @@ type Provider struct {
 	// process runs one turn at a time and sessions are spread across processes
 	// so their turns run in parallel.
 	ConcurrentTurns bool `toml:"concurrent_turns"`
+}
+
+// EffectiveSandbox returns the provider's sandbox mode, defaulting an unset
+// value to SandboxNone.
+func (p Provider) EffectiveSandbox() SandboxMode {
+	if p.Sandbox == "" {
+		return SandboxNone
+	}
+	return p.Sandbox
 }
 
 // ConcurrentTurnsFor reports whether the provider with the given id is
@@ -181,6 +215,19 @@ func (c *Config) validate() error {
 		}
 		if p.CwdMode != CwdWorkspace && p.CwdMode != CwdInherit {
 			return fmt.Errorf("config: provider %q: invalid cwd_mode %q", p.ID, p.CwdMode)
+		}
+		if p.Sandbox == "" {
+			p.Sandbox = SandboxNone
+		}
+		switch p.Sandbox {
+		case SandboxNone, SandboxBwrap, SandboxRemote:
+		default:
+			return fmt.Errorf("config: provider %q: invalid sandbox %q", p.ID, p.Sandbox)
+		}
+		switch p.SandboxWriteMode {
+		case "", SandboxWriteRO, SandboxWriteRW:
+		default:
+			return fmt.Errorf("config: provider %q: invalid sandbox_write_mode %q", p.ID, p.SandboxWriteMode)
 		}
 	}
 	if err := c.Tasks.Validate(); err != nil {

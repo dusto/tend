@@ -116,3 +116,27 @@ func TestResolveBridgeRejectsBadToken(t *testing.T) {
 		})
 	}
 }
+
+func TestStartUsesConfiguredBridgeSocket(t *testing.T) {
+	mgr := &fakeManager{openID: "sess-1"}
+	svc, _ := newService(t, mgr)
+	const workerSock = "/run/tend/worker.sock"
+	svc.SetBridgeSocket(workerSock)
+
+	if _, err := svc.Start(context.Background(), api.AgentStartParams{
+		ProviderID:   "codex",
+		WorkspaceID:  "ws1",
+		WorktreeRoot: "/repo/wt",
+	}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	decl, _ := decodeBridgeDecl(t, mgr.openParams.MCPServers)
+	i := slices.Index(decl.Args, "--socket")
+	if i < 0 || i+1 >= len(decl.Args) {
+		t.Fatalf("args missing --socket <path>: %v", decl.Args)
+	}
+	if decl.Args[i+1] != workerSock {
+		t.Fatalf("bridge socket = %q, want %q", decl.Args[i+1], workerSock)
+	}
+}

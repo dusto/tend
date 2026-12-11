@@ -314,6 +314,15 @@ command = "b"`,
 id = "x"
 command = "a"
 cwd_mode = "moon"`,
+		"bad sandbox": `[[acp.providers]]
+id = "x"
+command = "a"
+sandbox = "docker"`,
+		"bad sandbox_write_mode": `[[acp.providers]]
+id = "x"
+command = "a"
+sandbox = "bwrap"
+sandbox_write_mode = "append"`,
 		"unknown key": `[[acp.providers]]
 id = "x"
 command = "a"
@@ -455,5 +464,70 @@ func TestConfigExampleParses(t *testing.T) {
 	}
 	if agy.Command != "agy" || !slices.Equal(agy.Args, []string{"acp"}) || agy.ConcurrentTurns {
 		t.Errorf("example agy = %+v", agy)
+	}
+}
+
+func TestParseSandboxFields(t *testing.T) {
+	cfg, err := Parse([]byte(`
+[[acp.providers]]
+id = "default"
+command = "a"
+
+[[acp.providers]]
+id = "local-explicit"
+command = "a"
+sandbox = "none"
+
+[[acp.providers]]
+id = "bwrap-ro"
+command = "a"
+sandbox = "bwrap"
+sandbox_write_mode = "ro"
+
+[[acp.providers]]
+id = "bwrap-rw"
+command = "a"
+sandbox = "bwrap"
+sandbox_write_mode = "rw"
+
+[[acp.providers]]
+id = "remote"
+command = "a"
+sandbox = "remote"
+`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	cases := []struct {
+		id        string
+		wantMode  SandboxMode
+		wantWrite SandboxWriteMode
+	}{
+		{"default", SandboxNone, ""},
+		{"local-explicit", SandboxNone, ""},
+		{"bwrap-ro", SandboxBwrap, SandboxWriteRO},
+		{"bwrap-rw", SandboxBwrap, SandboxWriteRW},
+		{"remote", SandboxRemote, ""},
+	}
+	for _, tc := range cases {
+		p, ok := cfg.Provider(tc.id)
+		if !ok {
+			t.Fatalf("missing provider %q", tc.id)
+		}
+		if p.Sandbox != tc.wantMode {
+			t.Errorf("%s: Sandbox = %q, want %q", tc.id, p.Sandbox, tc.wantMode)
+		}
+		if p.EffectiveSandbox() != tc.wantMode {
+			t.Errorf("%s: EffectiveSandbox = %q, want %q", tc.id, p.EffectiveSandbox(), tc.wantMode)
+		}
+		if p.SandboxWriteMode != tc.wantWrite {
+			t.Errorf("%s: SandboxWriteMode = %q, want %q", tc.id, p.SandboxWriteMode, tc.wantWrite)
+		}
+	}
+
+	// Programmatic Provider with zero Sandbox resolves to SandboxNone.
+	if got := (Provider{ID: "p"}).EffectiveSandbox(); got != SandboxNone {
+		t.Errorf("zero Provider.EffectiveSandbox() = %q, want %q", got, SandboxNone)
 	}
 }

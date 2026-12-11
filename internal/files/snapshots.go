@@ -20,9 +20,10 @@ type changeSetFile struct {
 // changeSetRecord is the retained review view of one change set: the snapshots
 // captured at proposal time plus the apply outcome.
 type changeSetRecord struct {
-	sessionID api.SessionID
-	applied   bool
-	files     []changeSetFile
+	sessionID       api.SessionID
+	sessionInstance uint64
+	applied         bool
+	files           []changeSetFile
 }
 
 // snapshotStore retains the before/after snapshots of recent change sets so
@@ -50,10 +51,10 @@ func newSnapshotStore(retain int) *snapshotStore {
 
 // record captures a proposed change set's snapshots, evicting the session's
 // oldest set beyond the retention cap.
-func (st *snapshotStore) record(csid api.ChangeSetID, sessionID api.SessionID, files []changeSetFile) {
+func (st *snapshotStore) record(csid api.ChangeSetID, sessionID api.SessionID, sessionInstance uint64, files []changeSetFile) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.records[csid] = &changeSetRecord{sessionID: sessionID, files: files}
+	st.records[csid] = &changeSetRecord{sessionID: sessionID, sessionInstance: sessionInstance, files: files}
 	ids := st.order[sessionID]
 	ids = append(ids, csid)
 	for len(ids) > st.retain {
@@ -77,6 +78,17 @@ func (st *snapshotStore) setApplied(csid api.ChangeSetID, applied bool, appliedB
 	for i := range rec.files {
 		rec.files[i].applied = appliedByURI[rec.files[i].uri]
 	}
+}
+
+// owner returns the session id and instance id that created csid, if retained.
+func (st *snapshotStore) owner(csid api.ChangeSetID) (api.SessionID, uint64, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	rec, ok := st.records[csid]
+	if !ok {
+		return "", 0, false
+	}
+	return rec.sessionID, rec.sessionInstance, true
 }
 
 // get returns the review view of a recorded change set.

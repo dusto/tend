@@ -89,7 +89,7 @@ func (s *Service) ApplyChangeSet(ctx context.Context, p api.FileApplyChangeSetPa
 			uri: pr.uri, before: string(pr.before), after: string(pr.newContent), diff: pr.diff,
 		}
 	}
-	s.snapshots.record(csid, p.SessionID, snaps)
+	s.snapshots.record(csid, p.SessionID, sess.InstanceID, snaps)
 
 	// One approval for the whole set.
 	targets := make([]api.FileEditTarget, len(preps))
