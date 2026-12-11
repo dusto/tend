@@ -9,6 +9,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/dusto/tend/api"
 	"github.com/dusto/tend/internal/memory"
 	"github.com/dusto/tend/internal/summarize"
 	"github.com/dusto/tend/internal/tasks"
@@ -78,6 +79,24 @@ type Provider struct {
 	Env     []string `toml:"env"`
 	CwdMode CwdMode  `toml:"cwd_mode"`
 	Enabled bool     `toml:"enabled"`
+	// ConcurrentTurns declares that one provider process handles concurrent
+	// session/prompt turns for different sessions (e.g. agy acp
+	// --process-per-session). When set, the daemon packs sessions onto shared
+	// processes and lets their turns overlap; when unset (the default) each
+	// process runs one turn at a time and sessions are spread across processes
+	// so their turns run in parallel.
+	ConcurrentTurns bool `toml:"concurrent_turns"`
+}
+
+// ConcurrentTurnsFor reports whether the provider with the given id is
+// configured for concurrent turns. An unknown provider, or a nil Config, is
+// not. It has the shape of Options.ConcurrentTurns.
+func (c *Config) ConcurrentTurnsFor(id api.ProviderID) bool {
+	if c == nil {
+		return false
+	}
+	p, ok := c.Provider(string(id))
+	return ok && p.ConcurrentTurns
 }
 
 // Parse decodes TEND configuration from TOML and validates the provider

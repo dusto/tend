@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dusto/tend/api"
+	"github.com/dusto/tend/internal/acp"
 	"github.com/dusto/tend/internal/handshake"
 	"github.com/dusto/tend/internal/rpc"
 )
@@ -542,5 +543,28 @@ func TestResumeSeedEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(seed.Text, "Prefer table-driven tests.") {
 		t.Errorf("seed missing workspace memory:\n%s", seed.Text)
+	}
+}
+
+// TestInitializeParamsAdvertiseNoFS pins that tendd does not claim the ACP
+// client fs capability: it does not serve fs/read_text_file or
+// fs/write_text_file (editor access goes through the tend mcp bridge, ADR 0004),
+// so advertising them would invite calls that fail with MethodNotFound.
+func TestInitializeParamsAdvertiseNoFS(t *testing.T) {
+	params := initializeParams()
+	if params.ProtocolVersion != acp.ProtocolVersion {
+		t.Errorf("protocolVersion = %d, want %d", params.ProtocolVersion, acp.ProtocolVersion)
+	}
+	if params.ClientCapabilities != (acp.ClientCapabilities{}) {
+		t.Errorf("clientCapabilities = %+v, want zero", params.ClientCapabilities)
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, field := range []string{"readTextFile", "writeTextFile", `"fs"`} {
+		if strings.Contains(string(raw), field) {
+			t.Errorf("initialize params %s advertise %s", raw, field)
+		}
 	}
 }

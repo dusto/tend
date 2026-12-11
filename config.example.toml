@@ -5,7 +5,7 @@
 #   $XDG_CONFIG_HOME/tend/config.toml
 #   ~/.config/tend/config.toml
 #
-# With no config file, tendd uses built-in defaults (codex, claude, kiro).
+# With no config file, tendd uses built-in defaults (codex, claude, kiro, agy).
 # A file REPLACES the defaults — list every provider you want available.
 # A malformed or invalid file makes tendd exit with an error rather than
 # silently falling back.
@@ -20,6 +20,8 @@ command = "claude-agent-acp"   # the ACP server binary; must be on the daemon's 
 # env = ["KEY=value"]          # appended to the daemon's environment (adds, not replaces)
 cwd_mode = "workspace"         # "workspace" (run in the worktree root) | "inherit"
 enabled = true                 # only enabled providers are selectable
+# concurrent_turns = false     # true if ONE process can run turns for several
+                               # sessions at once; see the agy example below
 
 # The codex ACP adapter is the standalone codex-acp binary (the codex CLI's
 # own subcommand is app-server, not acp).
@@ -28,6 +30,22 @@ id = "codex"
 command = "codex-acp"
 cwd_mode = "workspace"
 enabled = false
+
+# Antigravity's ACP server is the agy CLI's acp subcommand.
+#
+# By default tendd gives each session its own provider process (up to a
+# per-provider cap) so sessions' turns run in parallel, and a process runs one
+# turn at a time. agy can instead isolate sessions in workers behind a single
+# process: add "--process-per-session" to args and set concurrent_turns = true,
+# and tendd will share one agy process across sessions and send their turns
+# concurrently.
+[[acp.providers]]
+id = "agy"
+command = "agy"
+args = ["acp"]                 # or ["acp", "--process-per-session"]
+cwd_mode = "workspace"
+enabled = true
+# concurrent_turns = true      # only together with --process-per-session
 
 # Task sources map a workspace to its backlog.
 #
