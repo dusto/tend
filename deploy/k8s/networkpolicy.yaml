@@ -1,0 +1,64 @@
+# Default deny for everything in the namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: tend-runners
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tend-runner
+  namespace: tend-runners
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tend-runner
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Only the authorized gateway/ingress namespace may reach the gRPC port
+    # (mTLS is still enforced by the runner). Adjust the selector to your
+    # gateway; `kubectl port-forward` is not subject to NetworkPolicy.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              tend.dev/runner-client: "true"
+      ports:
+        - protocol: TCP
+          port: 7443
+  egress:
+    # DNS via cluster DNS only.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # HTTPS to the public internet (LLM APIs) only: private ranges, link-local
+    # (cloud metadata 169.254.169.254), loopback and RFC 6598 shared space
+    # (100.64.0.0/10, used for pod CIDRs on EKS/some CNIs) are excluded.
+    # IPv4 only. Clusters with custom pod/service CIDRs or IPv6 must replace
+    # this rule with an explicit approved egress-proxy CIDR and verify the
+    # result against their CNI.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 127.0.0.0/8
+              - 100.64.0.0/10
+      ports:
+        - protocol: TCP
+          port: 443

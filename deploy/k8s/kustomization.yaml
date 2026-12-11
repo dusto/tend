@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  # Remove if your cluster already provides a "gvisor" RuntimeClass.
+  - runtimeclass-gvisor.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
+# The tend-runner-tls Secret is created out of band (see README.md).
