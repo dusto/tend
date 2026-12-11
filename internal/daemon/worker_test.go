@@ -198,7 +198,10 @@ func TestWorkerSocketRejectsUnboundToolCalls(t *testing.T) {
 		{"memory.write", api.MemoryWriteParams{WorkspaceID: "ws1", Title: "t", Text: "x"}},
 		{"memory.steering", api.MemorySteeringParams{WorkspaceID: "ws1"}},
 		{"memory.context", api.MemoryContextParams{WorkspaceID: "ws1"}},
-		{"collab.doc_outline", map[string]any{"session_id": "sess-1"}},
+		{"collab.status", api.CollabStatusParams{SessionID: "sess-1", URI: "file:///repo/doc.md"}},
+		{"collab.write_section", api.CollabWriteSectionParams{SessionID: "sess-1", URI: "file:///repo/doc.md", SectionID: "intro", NewText: "hi"}},
+		{"collab.post_comment", api.CollabPostCommentParams{SessionID: "sess-1", URI: "file:///repo/doc.md", SectionID: "intro", Body: "note"}},
+		{"collab.set_status", api.CollabSetStatusParams{SessionID: "sess-1", URI: "file:///repo/doc.md", SectionID: "intro", State: api.CollabStateWorking}},
 	}
 	for _, tc := range unboundCalls {
 		t.Run(tc.method, func(t *testing.T) {
@@ -439,11 +442,77 @@ func TestWorkerSocketBoundCallsAndCrossSessionIsolation(t *testing.T) {
 		t.Errorf("memory.context missing written note: %q", mctx.Text)
 	}
 
-	// Forward-compatible collab.* with bound session_id passes allowlist + auth
-	// and reaches dispatch.Mux (returning standard method-not-found).
-	err = wA.Call(testCtx(t), "collab.doc_outline", map[string]any{"session_id": sessA}, nil)
-	if !errors.As(err, &rerr) || rerr.Code != rpc.CodeMethodNotFound || strings.Contains(rerr.Message, "not allowed on worker socket") {
-		t.Fatalf("bound collab.doc_outline err = %v, want standard MethodNotFound", err)
+	// Agent-facing collab.* methods work end-to-end on worker.sock for a
+	// document opened on the main socket, while editor/human-only collab
+	// methods (including collab.resolve_proposal with the worker's own
+	// session_id) are rejected.
+	docA := filepath.Join(repoA, "design.md")
+	docContent := "# Intro\n\ninitial body\n"
+	if err := os.WriteFile(docA, []byte(docContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	docURI := "file://" + docA
+	var docState api.CollabDocState
+	if err := mainConn.Call(testCtx(t), "collab.open", api.CollabOpenParams{
+		WorkspaceID:  wsA,
+		WorktreeRoot: repoA,
+		URI:          docURI,
+		ApplyMode:    api.CollabApplyStaged,
+	}, &docState); err != nil {
+		t.Fatalf("main collab.open A: %v", err)
+	}
+	if len(docState.Anchors) == 0 {
+		t.Fatal("collab.open returned no sections")
+	}
+	secID := docState.Anchors[0].ID
+
+	var stRes api.CollabDocState
+	if err := wA.Call(testCtx(t), "collab.status", api.CollabStatusParams{
+		SessionID: sessA, URI: docURI,
+	}, &stRes); err != nil {
+		t.Fatalf("worker collab.status A: %v", err)
+	}
+	if len(stRes.Anchors) == 0 || stRes.Anchors[0].ID != secID {
+		t.Fatalf("collab.status anchors = %+v, want section %q", stRes.Anchors, secID)
+	}
+
+	var statusRes api.CollabSetStatusResult
+	if err := wA.Call(testCtx(t), "collab.set_status", api.CollabSetStatusParams{
+		SessionID: sessA, URI: docURI, SectionID: secID, State: api.CollabStateWorking, Message: "drafting",
+	}, &statusRes); err != nil {
+		t.Fatalf("worker collab.set_status A: %v", err)
+	}
+	if statusRes.Anchor.State != api.CollabStateWorking {
+		t.Fatalf("collab.set_status state = %q, want %q", statusRes.Anchor.State, api.CollabStateWorking)
+	}
+
+	var commentRes api.CollabComment
+	if err := wA.Call(testCtx(t), "collab.post_comment", api.CollabPostCommentParams{
+		SessionID: sessA, URI: docURI, SectionID: secID, Body: "looks good", Severity: "info",
+	}, &commentRes); err != nil {
+		t.Fatalf("worker collab.post_comment A: %v", err)
+	}
+	if commentRes.CommentID == "" {
+		t.Fatal("collab.post_comment returned empty comment_id")
+	}
+
+	var writeRes api.CollabWriteSectionResult
+	if err := wA.Call(testCtx(t), "collab.write_section", api.CollabWriteSectionParams{
+		SessionID: sessA, URI: docURI, SectionID: secID, NewText: "revised body", Summary: "update intro",
+	}, &writeRes); err != nil {
+		t.Fatalf("worker collab.write_section A: %v", err)
+	}
+	if !writeRes.Staged || writeRes.ProposalID == "" {
+		t.Fatalf("collab.write_section = %+v, want staged proposal", writeRes)
+	}
+
+	// A bound worker MUST NOT be able to self-accept its staged proposal or
+	// mutate document collab policy (even when supplying its own session_id).
+	err = wA.Call(testCtx(t), "collab.resolve_proposal", api.CollabResolveProposalParams{
+		SessionID: sessA, URI: docURI, ProposalID: writeRes.ProposalID, Action: api.ProposalActionAccept,
+	}, nil)
+	if !errors.As(err, &rerr) || rerr.Code != rpc.CodeMethodNotFound || !strings.Contains(rerr.Message, "not allowed on worker socket") {
+		t.Fatalf("bound collab.resolve_proposal err = %v, want worker-socket MethodNotFound", err)
 	}
 
 	// --- Cross-session and cross-workspace calls are REJECTED ---
@@ -459,7 +528,10 @@ func TestWorkerSocketBoundCallsAndCrossSessionIsolation(t *testing.T) {
 		{"file.diff", api.FileDiffParams{ChangeSetID: mutB.ChangeSetID}},
 		{"lsp.diagnostics", api.LSPDiagnosticsParams{SessionID: sessB, URI: uriB}},
 		{"lsp.hover", api.LSPHoverParams{SessionID: sessB, URI: uriB}},
-		{"collab.doc_outline", map[string]any{"session_id": sessB}},
+		{"collab.status", api.CollabStatusParams{SessionID: sessB, URI: docURI}},
+		{"collab.write_section", api.CollabWriteSectionParams{SessionID: sessB, URI: docURI, SectionID: secID, NewText: "pwned"}},
+		{"collab.post_comment", api.CollabPostCommentParams{SessionID: sessB, URI: docURI, SectionID: secID, Body: "pwned"}},
+		{"collab.set_status", api.CollabSetStatusParams{SessionID: sessB, URI: docURI, SectionID: secID, State: api.CollabStateDone}},
 	}
 	for _, tc := range crossSession {
 		t.Run("cross-session/"+tc.method, func(t *testing.T) {
@@ -548,6 +620,11 @@ func TestWorkerSocketRejectsPrivilegedMethods(t *testing.T) {
 		{"task.create", api.TaskCreateParams{WorkspaceID: "ws1", Title: "t"}},
 		{"task.list", api.TaskListParams{WorkspaceID: "ws1"}},
 		{"slash.list", api.SlashListParams{SessionID: "s1"}},
+		{"collab.open", api.CollabOpenParams{WorkspaceID: "ws1", WorktreeRoot: "/repo", URI: "file:///repo/doc.md"}},
+		{"collab.close", api.CollabCloseParams{URI: "file:///repo/doc.md"}},
+		{"collab.set_mode", api.CollabSetModeParams{URI: "file:///repo/doc.md", ApplyMode: api.CollabApplyDirect}},
+		{"collab.sync_anchors", api.CollabSyncAnchorsParams{URI: "file:///repo/doc.md"}},
+		{"collab.resolve_proposal", api.CollabResolveProposalParams{SessionID: "s1", URI: "file:///repo/doc.md", ProposalID: "p1", Action: api.ProposalActionAccept}},
 	}
 
 	for _, tc := range privileged {
@@ -567,10 +644,29 @@ func TestWorkerSocketRejectsPrivilegedMethods(t *testing.T) {
 	}
 }
 
-func TestWorkerSocketCollabPrefixAllowlisted(t *testing.T) {
-	for _, m := range []string{"collab.doc_outline", "collab.doc_read_section", "collab.doc_write_section", "collab.doc_post_comment"} {
+func TestWorkerSocketCollabAllowlist(t *testing.T) {
+	allowed := []string{
+		"collab.status",
+		"collab.write_section",
+		"collab.post_comment",
+		"collab.set_status",
+	}
+	for _, m := range allowed {
 		if !workerMethodAllowed(m) {
 			t.Errorf("workerMethodAllowed(%q) = false, want true", m)
+		}
+	}
+	denied := []string{
+		"collab.open",
+		"collab.close",
+		"collab.set_mode",
+		"collab.sync_anchors",
+		"collab.resolve_proposal",
+		"collab.unknown",
+	}
+	for _, m := range denied {
+		if workerMethodAllowed(m) {
+			t.Errorf("workerMethodAllowed(%q) = true, want false", m)
 		}
 	}
 }

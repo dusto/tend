@@ -8,7 +8,7 @@ import (
 	"github.com/dusto/tend/internal/rpc"
 )
 
-// Register installs the collab.* methods on m, backed by s.
+// Register installs all collab.* methods on m, backed by s.
 func Register(m *dispatch.Mux, s *Service) error {
 	return errors.Join(
 		handle(m, MethodOpen, s.Open),
@@ -18,6 +18,21 @@ func Register(m *dispatch.Mux, s *Service) error {
 		handle(m, MethodSyncAnchors, s.SyncAnchors),
 		handle(m, MethodWriteSection, s.WriteSection),
 		handle(m, MethodResolveProposal, s.ResolveProposal),
+		handle(m, MethodPostComment, s.PostComment),
+		handle(m, MethodSetStatus, s.SetStatus),
+	)
+}
+
+// RegisterWorker installs only the agent-facing collab.* methods on a scoped
+// worker mux (backing tend mcp's doc_* tools). Editor/human-only control
+// methods (collab.open, collab.close, collab.set_mode, collab.sync_anchors, and
+// especially collab.resolve_proposal) are deliberately omitted so a sandboxed
+// agent can never change a document's apply mode or self-accept staged
+// proposals.
+func RegisterWorker(m *dispatch.Mux, s *Service) error {
+	return errors.Join(
+		handle(m, MethodStatus, s.Status),
+		handle(m, MethodWriteSection, s.WriteSection),
 		handle(m, MethodPostComment, s.PostComment),
 		handle(m, MethodSetStatus, s.SetStatus),
 	)

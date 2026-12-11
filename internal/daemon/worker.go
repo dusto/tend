@@ -9,6 +9,7 @@ import (
 	"github.com/dusto/tend/api"
 	"github.com/dusto/tend/internal/agent"
 	"github.com/dusto/tend/internal/client"
+	"github.com/dusto/tend/internal/collab"
 	"github.com/dusto/tend/internal/dispatch"
 	"github.com/dusto/tend/internal/files"
 	"github.com/dusto/tend/internal/handshake"
@@ -21,7 +22,9 @@ import (
 // workerAllowedExact is the explicit allowlist of non-prefixed methods
 // reachable over the scoped worker Unix socket (worker.sock). Control-plane and
 // privilege-bearing methods (provider.*, approval.*, agent.*, session.*,
-// pane.*, workspace.*, events.*, task.*, slash.*) are excluded.
+// pane.*, workspace.*, events.*, task.*, slash.*, and human/editor-only
+// collab.* methods such as collab.resolve_proposal / collab.set_mode) are
+// excluded.
 var workerAllowedExact = map[string]struct{}{
 	handshake.Method:           {},
 	client.Method:              {},
@@ -37,14 +40,15 @@ var workerAllowedExact = map[string]struct{}{
 	memory.MethodWrite:         {},
 	memory.MethodSteering:      {},
 	memory.MethodContext:       {},
+	collab.MethodStatus:        {},
+	collab.MethodWriteSection:  {},
+	collab.MethodPostComment:   {},
+	collab.MethodSetStatus:     {},
 }
 
 // workerAllowedPrefixes are method namespaces allowed on the worker socket.
-// "collab." is allowlisted ahead of time so live-collaboration methods work on
-// worker.sock as soon as they are registered without changing this policy.
 var workerAllowedPrefixes = []string{
 	"lsp.",
-	"collab.",
 }
 
 // workerMethodAllowed reports whether method may be invoked on the scoped
@@ -246,6 +250,9 @@ func (s *Server) newWorkerMux() (rpc.Handler, error) {
 		return nil, err
 	}
 	if err := lsp.Register(mux, s.lsp); err != nil {
+		return nil, err
+	}
+	if err := collab.RegisterWorker(mux, s.collab); err != nil {
 		return nil, err
 	}
 	if s.validator != nil {
