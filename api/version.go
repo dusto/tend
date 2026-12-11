@@ -37,8 +37,11 @@ const (
 	PluginToDaemonVersion = "0.30.0"
 	// 0.2.0 added editor.open + editor.diff; 0.3.0 added editor.diagnostics; 0.4.0
 	// added editor.symbols/definition/references/hover (LSP navigation reverse
-	// methods); 0.5.0 added editor.code_actions.
-	DaemonToEditorVersion = "0.5.0"
+	// methods); 0.5.0 added editor.code_actions; 0.6.0 added editor.patch_buffer
+	// (anchor/range-scoped buffer patch, verified per region instead of by
+	// whole-buffer changedtick) — additive: the daemon keeps using
+	// editor.write_buffer for editors below 0.6.0.
+	DaemonToEditorVersion = "0.6.0"
 	// 0.2.0 added the agent_thought_chunk session event; 0.3.0 added the
 	// agent_mode_updated and agent_model_updated session events; 0.4.0 added the
 	// provider_started workspace event; 0.5.0 added the agent_plan session event;

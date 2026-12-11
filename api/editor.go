@@ -51,6 +51,49 @@ type EditorWriteBufferResult struct {
 	Base FileBase `json:"base"`
 }
 
+// EditorPatchBufferParams applies a scoped patch to an open buffer through the
+// editor, verifying only the region it touches rather than the whole buffer.
+// Exactly one mode is used:
+//
+//   - Anchor mode: AnchorID names a tracked editor anchor (an extmark spanning a
+//     section, used by collaborative section editing). BaseSectionHash, when
+//     set, is the section hash (below) of the anchor's current text the patch
+//     expects; the editor reports a conflict only if that region changed, so
+//     edits elsewhere in the buffer do not invalidate it. NewText replaces the
+//     anchor's whole span, and the anchor then spans exactly NewText.
+//   - Range mode: Edits are non-overlapping {range, new_text} edits computed
+//     against Base (the buffer changedtick the caller read); the editor reports
+//     a conflict if the buffer has moved on. Edits apply as one transformation
+//     against Base: at a shared start offset a zero-length insert lands before
+//     a replacement, and tied inserts keep their input order.
+//
+// Setting both AnchorID and Edits, or neither, is rejected as invalid params.
+//
+// A section hash is the lowercase hex SHA-256 of the anchor's lines joined by
+// "\n" with no trailing newline (Neovim: vim.fn.sha256(table.concat(lines,
+// "\n"))). Equivalently, it hashes the anchor's text with one trailing "\n"
+// removed, so a section "one\ntwo\n" hashes as "one\ntwo".
+//
+// A conflict is reported as the ErrConflict JSON-RPC error (Data ConflictData).
+type EditorPatchBufferParams struct {
+	URI             string     `json:"uri"`
+	AnchorID        string     `json:"anchor_id,omitempty"`
+	BaseSectionHash string     `json:"base_section_hash,omitempty"`
+	NewText         string     `json:"new_text,omitempty"`
+	Edits           []TextEdit `json:"edits,omitempty"`
+	Base            FileBase   `json:"base,omitzero"`
+}
+
+// EditorPatchBufferResult reports the buffer's new base (changedtick) after the
+// patch. SectionHash is the section hash (see EditorPatchBufferParams: the
+// lowercase hex SHA-256 of the anchor's lines joined by "\n", no trailing
+// newline) of the anchor after an anchor-mode patch, i.e. of NewText, so the
+// caller can cite it as the next BaseSectionHash; it is empty in range mode.
+type EditorPatchBufferResult struct {
+	Base        FileBase `json:"base"`
+	SectionHash string   `json:"section_hash,omitempty"`
+}
+
 // EditorReadBufferParams requests an editor-aware read of a file.
 type EditorReadBufferParams struct {
 	URI string `json:"uri"`

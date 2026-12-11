@@ -9,16 +9,21 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/dusto/tend/api"
 	"github.com/dusto/tend/internal/acp"
 	"github.com/dusto/tend/internal/daemon"
+	"github.com/dusto/tend/internal/patch"
 	"github.com/dusto/tend/internal/rpc"
 )
 
@@ -254,10 +259,18 @@ type Client struct {
 	wroteBuffer map[string]string // uri -> last content written via editor.write_buffer
 }
 
+// editorBuffer is an open buffer: its content, changedtick, and the tracked
+// anchors (extmark stand-ins) registered on it, keyed by anchor id.
 type editorBuffer struct {
 	content string
 	tick    int64
+	anchors map[string]span
 }
+
+// span is a half-open byte-offset range [start, end) into a buffer's content.
+// Anchors are kept as offsets (not line/col) so they shift with edits the way
+// an editor extmark does.
+type span struct{ start, end int }
 
 // Dial connects to the daemon at sock.
 func Dial(sock string) (*Client, error) {
@@ -265,6 +278,13 @@ func Dial(sock string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	c := newClient()
+	c.conn = rpc.NewConn(nc, rpc.HandlerFunc(c.handle))
+	return c, nil
+}
+
+// newClient returns a Client with empty editor state and no connection.
+func newClient() *Client {
 	c := &Client{
 		mu:          make(chan struct{}, 1),
 		buffers:     make(map[string]editorBuffer),
@@ -272,8 +292,7 @@ func Dial(sock string) (*Client, error) {
 		wroteBuffer: make(map[string]string),
 	}
 	c.mu <- struct{}{}
-	c.conn = rpc.NewConn(nc, rpc.HandlerFunc(c.handle))
-	return c, nil
+	return c
 }
 
 // SetOpenBuffer makes this editor report uri as an open buffer with the given
@@ -284,6 +303,60 @@ func (c *Client) SetOpenBuffer(uri, content string) {
 	defer c.unlock()
 	c.buffers[uri] = editorBuffer{content: content, tick: 1}
 	c.current = uri
+}
+
+// SetAnchor registers a tracked anchor id spanning r in the open buffer uri, so
+// an anchor-mode editor.patch_buffer can address that section. Like an editor
+// extmark, the anchor then moves with edits made elsewhere in the buffer. The
+// buffer must already be open (SetOpenBuffer) and r valid within it.
+func (c *Client) SetAnchor(uri, id string, r api.Range) error {
+	c.lock()
+	defer c.unlock()
+	b, ok := c.buffers[uri]
+	if !ok {
+		return fmt.Errorf("harness: buffer %s not open", uri)
+	}
+	start, err := posOffset(b.content, r.Start)
+	if err != nil {
+		return err
+	}
+	end, err := posOffset(b.content, r.End)
+	if err != nil {
+		return err
+	}
+	if start > end {
+		return fmt.Errorf("harness: anchor %s: start after end", id)
+	}
+	if b.anchors == nil {
+		b.anchors = make(map[string]span)
+	}
+	b.anchors[id] = span{start: start, end: end}
+	c.buffers[uri] = b
+	return nil
+}
+
+// Anchor returns the current text of anchor id in buffer uri, so a test can
+// compute a BaseSectionHash or assert an anchor-mode patch landed.
+func (c *Client) Anchor(uri, id string) (string, bool) {
+	c.lock()
+	defer c.unlock()
+	b, ok := c.buffers[uri]
+	if !ok {
+		return "", false
+	}
+	sp, ok := b.anchors[id]
+	if !ok {
+		return "", false
+	}
+	return b.content[sp.start:sp.end], true
+}
+
+// Buffer returns the open buffer uri's current content and changedtick.
+func (c *Client) Buffer(uri string) (content string, tick int64, ok bool) {
+	c.lock()
+	defer c.unlock()
+	b, ok := c.buffers[uri]
+	return b.content, b.tick, ok
 }
 
 // SetDiagnostics sets the diagnostics this editor reports for uri.
@@ -346,6 +419,14 @@ func (c *Client) handle(_ context.Context, req *rpc.Request) (any, error) {
 		next := c.buffers[p.URI].tick + 1
 		c.buffers[p.URI] = editorBuffer{content: p.Content, tick: next}
 		return api.EditorWriteBufferResult{Base: api.FileBase{ChangedTick: &next}}, nil
+	case "editor.patch_buffer":
+		var p api.EditorPatchBufferParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: err.Error()}
+		}
+		c.lock()
+		defer c.unlock()
+		return c.patchBuffer(p)
 	case "editor.diagnostics":
 		var p api.EditorDiagnosticsParams
 		_ = json.Unmarshal(req.Params, &p)
@@ -355,6 +436,152 @@ func (c *Client) handle(_ context.Context, req *rpc.Request) (any, error) {
 		return api.EditorDiagnosticsResult{URI: p.URI, Open: open, Diagnostics: c.diagnostics[p.URI]}, nil
 	}
 	return nil, nil
+}
+
+// patchBuffer serves editor.patch_buffer against the fake buffer state. Anchor
+// mode verifies the anchor's section hash and replaces its span; range mode
+// verifies the changedtick and applies the edits via internal/patch. Either way
+// a stale base is an ErrConflict rpc error, the tick advances, and the other
+// anchors shift with the edit. The caller holds c.mu.
+func (c *Client) patchBuffer(p api.EditorPatchBufferParams) (any, error) {
+	conflict := func(msg string) error {
+		data, _ := json.Marshal(api.ConflictData{URI: p.URI})
+		return &rpc.Error{Code: api.ErrConflict, Message: msg, Data: data}
+	}
+	invalid := func(err error) error {
+		return &rpc.Error{Code: rpc.CodeInvalidParams, Message: err.Error()}
+	}
+	anchorMode, rangeMode := p.AnchorID != "", len(p.Edits) > 0
+	if anchorMode == rangeMode {
+		return nil, invalid(errors.New("exactly one of anchor_id or edits is required"))
+	}
+	b, ok := c.buffers[p.URI]
+	if !ok {
+		return nil, invalid(fmt.Errorf("buffer %s not open", p.URI))
+	}
+	anchors := make(map[string]span, len(b.anchors))
+	maps.Copy(anchors, b.anchors)
+
+	var content string
+	res := api.EditorPatchBufferResult{}
+	if anchorMode {
+		sp, ok := b.anchors[p.AnchorID]
+		if !ok {
+			return nil, conflict("unknown anchor " + p.AnchorID)
+		}
+		if p.BaseSectionHash != "" && sectionHash(b.content[sp.start:sp.end]) != p.BaseSectionHash {
+			return nil, conflict("anchor section changed")
+		}
+		content = b.content[:sp.start] + p.NewText + b.content[sp.end:]
+		for id, a := range anchors {
+			anchors[id] = shiftSpan(a, sp, len(p.NewText))
+		}
+		// The patched anchor spans exactly its new text. shiftSpan alone would
+		// leave an empty anchor empty (an insert at its end lands after it).
+		anchors[p.AnchorID] = span{sp.start, sp.start + len(p.NewText)}
+		res.SectionHash = sectionHash(p.NewText)
+	} else {
+		if p.Base.ChangedTick == nil || *p.Base.ChangedTick != b.tick {
+			return nil, conflict("buffer changedtick moved on")
+		}
+		out, err := patch.Apply([]byte(b.content), p.Edits)
+		if err != nil {
+			return nil, invalid(err)
+		}
+		content = string(out)
+		shiftAnchors(anchors, b.content, p.Edits)
+	}
+
+	next := b.tick + 1
+	c.buffers[p.URI] = editorBuffer{content: content, tick: next, anchors: anchors}
+	res.Base = api.FileBase{ChangedTick: &next}
+	return res, nil
+}
+
+// shiftAnchors moves anchors (offsets into base) through edits the way an editor
+// shifts extmarks, in the same canonical order patch.Apply uses: by start
+// offset against base, a zero-length insert before a replacement at the same
+// start, and input order among ties. Edits must already be validated by
+// patch.Apply against base.
+func shiftAnchors(anchors map[string]span, base string, edits []api.TextEdit) {
+	type edit struct {
+		sp    span
+		n     int
+		order int
+	}
+	es := make([]edit, len(edits))
+	for i, e := range edits {
+		start, _ := posOffset(base, e.Range.Start)
+		end, _ := posOffset(base, e.Range.End)
+		es[i] = edit{span{start, end}, len(e.NewText), i}
+	}
+	sort.SliceStable(es, func(i, j int) bool {
+		a, b := es[i], es[j]
+		if a.sp.start != b.sp.start {
+			return a.sp.start < b.sp.start
+		}
+		aIns, bIns := a.sp.start == a.sp.end, b.sp.start == b.sp.end
+		if aIns != bIns {
+			return aIns
+		}
+		return a.order < b.order
+	})
+	// Apply left to right, translating each base span by the size delta of the
+	// edits already applied before it, so anchors are shifted in the current
+	// (partially patched) coordinates.
+	delta := 0
+	for _, e := range es {
+		cur := span{e.sp.start + delta, e.sp.end + delta}
+		for id, a := range anchors {
+			anchors[id] = shiftSpan(a, cur, e.n)
+		}
+		delta += e.n - (e.sp.end - e.sp.start)
+	}
+}
+
+// sectionHash is the canonical anchor section hash: the lowercase hex SHA-256
+// of the section's lines joined by "\n" with no trailing newline, matching
+// Neovim's vim.fn.sha256(table.concat(lines, "\n")). An anchor whose span ends
+// at the start of the next line includes that line's terminator, which the
+// line-joined form omits, so one trailing "\n" is dropped before hashing.
+func sectionHash(section string) string {
+	return patch.ContentHash([]byte(strings.TrimSuffix(section, "\n")))
+}
+
+// shiftSpan moves anchor a to account for edit replacing span e with n bytes.
+// An anchor wholly before the edit is untouched, one wholly after shifts by the
+// size delta, and one overlapping the edit grows or shrinks to still cover it.
+func shiftSpan(a, e span, n int) span {
+	delta := n - (e.end - e.start)
+	switch {
+	case a.end <= e.start:
+		return a
+	case a.start >= e.end:
+		return span{a.start + delta, a.end + delta}
+	default:
+		return span{min(a.start, e.start), max(a.end, e.end) + delta}
+	}
+}
+
+// posOffset converts a {line, byte_col} position to a byte offset in content.
+func posOffset(content string, p api.Position) (int, error) {
+	line, off := 0, 0
+	for line < p.Line {
+		i := strings.IndexByte(content[off:], '\n')
+		if i < 0 {
+			return 0, fmt.Errorf("harness: line %d out of range", p.Line)
+		}
+		off += i + 1
+		line++
+	}
+	lineLen := strings.IndexByte(content[off:], '\n')
+	if lineLen < 0 {
+		lineLen = len(content) - off
+	}
+	if p.Line < 0 || p.ByteCol < 0 || p.ByteCol > lineLen {
+		return 0, fmt.Errorf("harness: position %d:%d out of range", p.Line, p.ByteCol)
+	}
+	return off + p.ByteCol, nil
 }
 
 func (c *Client) lock()   { <-c.mu }
