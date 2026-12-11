@@ -92,6 +92,8 @@ type Command struct {
 	// responsible for composing this deliberately.
 	Env []string
 	Dir string // working directory ("" uses the caller's)
+	// Stderr, when non-nil, receives the process's standard error.
+	Stderr io.Writer
 }
 
 // Client is a JSON-RPC 2.0 peer to one ACP provider process over its stdio. ACP
@@ -111,6 +113,7 @@ func Spawn(c Command, h rpc.Handler) (*Client, error) {
 	cmd := exec.Command(c.Path, c.Args...)
 	cmd.Env = c.Env
 	cmd.Dir = c.Dir
+	cmd.Stderr = c.Stderr
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

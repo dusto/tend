@@ -47,6 +47,21 @@ cwd_mode = "workspace"
 enabled = true
 # concurrent_turns = true      # only together with --process-per-session
 
+# Sandboxing (Linux, needs bubblewrap): sandbox = "bwrap" runs the provider in
+# private pid/ipc/uts namespaces with a read-only system root. The worktree is
+# mounted at its real path, and only tendd's scoped worker.sock is reachable
+# (never the main tend.sock), so edits flow through tend's editor tools.
+# tendd refuses to start if a bwrap provider is enabled without bwrap installed.
+# [[acp.providers]]
+# id = "claude-boxed"
+# command = "claude-agent-acp"
+# sandbox = "bwrap"              # "none" (default) | "bwrap"
+# sandbox_write_mode = "ro"      # "ro" (default; buffer-only edits) | "rw" (worktree writable)
+# sandbox_network = "allow"      # "allow" (default; cloud LLM APIs) | "none"
+# sandbox_ro_binds = ["/home/you/.nvm"]  # extra host paths mounted read-only (runtimes, creds)
+# env = ["ANTHROPIC_API_KEY=..."]        # the sandbox env is scrubbed: only these + a safe allowlist
+# enabled = true
+
 # Task sources map a workspace to its backlog.
 #
 # Define each backlog once as a named source, then map repositories to it. A

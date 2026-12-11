@@ -140,3 +140,33 @@ func TestStartUsesConfiguredBridgeSocket(t *testing.T) {
 		t.Fatalf("bridge socket = %q, want %q", decl.Args[i+1], workerSock)
 	}
 }
+
+func TestStartUsesPerProviderBridgeSocketResolver(t *testing.T) {
+	const hostSock, boxSock = "/run/user/1000/tend/worker.sock", "/run/tend/worker.sock"
+	for _, tc := range []struct{ provider, want string }{
+		{"boxed", boxSock},
+		{"plain", hostSock},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			mgr := &fakeManager{openID: "sess-1"}
+			svc, _ := newService(t, mgr)
+			svc.SetBridgeSocket(hostSock)
+			svc.SetBridgeSocketResolver(func(id api.ProviderID) string {
+				if id == "boxed" {
+					return boxSock
+				}
+				return ""
+			})
+			if _, err := svc.Start(context.Background(), api.AgentStartParams{
+				ProviderID: api.ProviderID(tc.provider), WorkspaceID: "ws1", WorktreeRoot: "/repo/wt",
+			}); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			decl, _ := decodeBridgeDecl(t, mgr.openParams.MCPServers)
+			i := slices.Index(decl.Args, "--socket")
+			if i < 0 || decl.Args[i+1] != tc.want {
+				t.Fatalf("bridge socket args = %v, want %q", decl.Args, tc.want)
+			}
+		})
+	}
+}

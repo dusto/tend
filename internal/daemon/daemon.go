@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -160,7 +161,6 @@ func WithExtraReadableRoots(roots []string) Option {
 func New(ln net.Listener, logPath string, opts ...Option) (*Server, error) {
 	o := options{
 		acp:           acp.DefaultConfig(),
-		runner:        acp.NewMultiRunner(),
 		taskFactory:   func(ws api.WorkspaceID) tasks.Provider { return tasks.NewFake(ws) },
 		memoryFactory: memory.InRepoFactory,
 		retention:     events.DefaultRetention,
@@ -168,11 +168,15 @@ func New(ln net.Listener, logPath string, opts ...Option) (*Server, error) {
 	for _, opt := range opts {
 		opt(&o)
 	}
-	if o.runner == nil {
-		o.runner = acp.NewMultiRunner()
-	}
 	if o.workerLn != nil && o.workerPath == "" {
 		o.workerPath = o.workerLn.Addr().String()
+	}
+	if o.runner == nil {
+		mr, err := defaultRunner(o.acp, o.workerPath, ln.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		o.runner = mr
 	}
 
 	log, err := events.OpenLog(logPath)
@@ -280,6 +284,17 @@ func New(ln net.Listener, logPath string, opts ...Option) (*Server, error) {
 	if s.workerPath != "" {
 		s.agent.SetBridgeSocket(s.workerPath)
 	}
+	// A bwrap-sandboxed provider sees the worker socket at a fixed in-sandbox
+	// path, so its MCP bridge must dial that rather than the host path.
+	s.agent.SetBridgeSocketResolver(func(id api.ProviderID) string {
+		if o.acp == nil {
+			return ""
+		}
+		if prov, ok := o.acp.Provider(string(id)); ok && prov.EffectiveSandbox() == acp.SandboxBwrap {
+			return acp.SandboxWorkerSocket
+		}
+		return ""
+	})
 	s.provider = provider.NewService(o.acp, s.pool)
 	// Periodically sample each session's agent-process CPU/RSS off the hot path,
 	// storing the latest on the session for session.list to report.
@@ -355,6 +370,46 @@ func buildSummarizer(cfg *acp.Config) summarize.Summarizer {
 		return summarize.Fallback{TargetChars: cfg.Summarize.TargetChars}
 	}
 	return sum
+}
+
+// defaultRunner builds the MultiRunner used when no WithRunner is given:
+// LocalRunner for unsandboxed providers, plus BwrapRunner when an enabled
+// provider selects sandbox = "bwrap". Such a provider needs a worker socket
+// (the sandbox never sees the main socket) and an available bwrap binary; both
+// are checked here so a misconfiguration fails at startup, not at first spawn.
+func defaultRunner(cfg *acp.Config, workerPath, mainSocket string) (*acp.MultiRunner, error) {
+	mr := acp.NewMultiRunner()
+	if cfg == nil {
+		return mr, nil
+	}
+	var bwrapIDs []string
+	for _, p := range cfg.ACP.Providers {
+		if p.Enabled && p.EffectiveSandbox() == acp.SandboxBwrap {
+			bwrapIDs = append(bwrapIDs, p.ID)
+		}
+	}
+	if len(bwrapIDs) == 0 {
+		return mr, nil
+	}
+	if workerPath == "" {
+		return nil, fmt.Errorf("daemon: providers %v use sandbox = \"bwrap\" but no worker socket is configured", bwrapIDs)
+	}
+	var extra []string
+	if bridge := agent.BridgeCommand(); filepath.IsAbs(bridge) {
+		// The tend MCP bridge must be runnable inside the sandbox: mount the
+		// directory of the exact binary the bridge declaration names, plus its
+		// symlink target's directory.
+		extra = append(extra, filepath.Dir(bridge))
+		if real, err := filepath.EvalSymlinks(bridge); err == nil {
+			extra = append(extra, filepath.Dir(real))
+		}
+	}
+	br := acp.NewBwrapRunner("", mainSocket, extra...)
+	if _, err := br.Check(); err != nil {
+		return nil, fmt.Errorf("daemon: providers %v use sandbox = \"bwrap\": %w", bwrapIDs, err)
+	}
+	mr.Register(acp.SandboxBwrap, br)
+	return mr, nil
 }
 
 // spawnProvider returns the pool's SpawnFunc: it resolves the configured
