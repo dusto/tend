@@ -2,15 +2,14 @@
 
 <!-- One or two sentences. Reference the tracking bead below (`Refs: tend-xxx`). -->
 
-Refs: <!-- tend-xxx -->
-
-OpenSpec change: `openspec/changes/<id>/` (folded into `openspec/specs/` before merge)
+- Work item: `Refs: tend-xxx`
+- OpenSpec Store change PR: `tend-planning/openspec/changes/<id>/` (PR: `<url>`)
 
 ## Checklist
 
-- [ ] Behavior changed → spec delta included (or N/A: no behavior change)
+- [ ] Behavior changed → linked OpenSpec change exists in `tend-planning` (or N/A: no behavior change)
 - [ ] Permanent rules this depends on are **accepted** ADRs in `tend-planning` (link ADR PRs, decided first):
 - [ ] Rules respected are cited by ID (`G-NNNN Rn`, `T-NNNN Rn`)
-- [ ] No ADR files added to this repo (`docs/adr/` is forbidden; ADRs live in `tend-planning`)
-- [ ] Cross-repo contract change? Contract merged + tagged in `tend-planning`; `.architecture-version` bumped
+- [ ] No ADR files and no local `openspec/specs/` or `openspec/changes/` added to this repo (G-0008 R1)
+- [ ] Cross-repo contract change? Contract spec merged in `tend-planning` first (G-0009 R4); `.architecture-version` bumped if pinned
 - [ ] Local checks pass (`go build/test/vet`, `gofmt`, `golangci-lint`, `go generate` drift, `../tend-planning/scripts/check-adr-refs.sh .`)

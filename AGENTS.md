@@ -11,21 +11,30 @@ TEND (Tasked Editor-Native Delegation): a local-first, supervised Neovim AI work
 approvals, and editor/pane/LSP tool services. The Neovim plugin (`tend.nvim`) and the CLI
 talk to the daemon over a **bidirectional JSON-RPC 2.0 Unix socket**.
 
-## Architecture, ADRs & Specs
+## Architecture, ADRs & OpenSpec Store
 
-This repo follows the shared rules in
-`../tend-planning/agents/shared-rules.md`. Read them first; they are not repeated
-here. Keep `../tend-planning` on `main` (ADRs are append-only); read cross-repo
-contracts at the tag in `.architecture-version`.
+This is a **code repository**. All ADRs, living system diagrams, initiative RFCs,
+cross-repo behavioral contracts, per-repo living specs, and in-flight OpenSpec changes
+live in `tend-planning`, configured as an OpenSpec Store (G-0008 R1). Machine-readable
+wire schemas (`api/` → `schemas/`, `docs/api.md`, and `proto/tend/runner/v1/`) stay
+here (G-0009 R1).
+
+Read `../tend-planning/agents/shared-rules.md` first; shared rules are not repeated
+here. Register the store locally (`openspec store register ../tend-planning`) and use
+`openspec workset` (or keep `../tend-planning` checked out on `main`). If pinning
+contract snapshots, read contracts at the tag in `.architecture-version`.
 
 | What | Where |
 |------|-------|
-| This repo's ADRs (prefix `T`) | `../tend-planning/adr/tend/`: cite `T-NNNN Rn` |
-| Global ADRs | `../tend-planning/adr/global/`: cite `G-NNNN Rn` |
-| New ADRs | PR in `tend-planning`, **never** in this repo (G-0001 R1) |
-| Living specs | `openspec/specs/` |
-| In-flight changes | `openspec/changes/` |
-| Contracts this repo implements | `design/contracts/daemon-jsonrpc.md`, `worker-socket.md`, `runner-grpc.md` (**provider**) at `.architecture-version` |
+| OpenSpec Store pointer | `openspec/config.yaml` (`store: tend-planning`, config-only) |
+| This repo's ADRs (prefix `T`) | `tend-planning/adr/tend/`: cite `T-NNNN Rn` |
+| Global ADRs | `tend-planning/adr/global/`: cite `G-NNNN Rn` |
+| New ADRs | PR in `tend-planning`, **never** in this repo (G-0008 R1) |
+| Living system diagrams | `tend-planning/architecture/` |
+| Initiative designs (RFCs) | `tend-planning/rfcs/` |
+| Living specs (this repo) | `tend-planning/openspec/specs/tend/` |
+| In-flight OpenSpec changes | `tend-planning/openspec/changes/` |
+| Contracts this repo implements | `tend-planning/openspec/specs/contracts/{daemon-jsonrpc,worker-socket,runner-grpc}/spec.md` (**provider**) at `.architecture-version` |
 | Work tracking (beads) | `BEADS_DIR=../tend-planning/.beads bd ...` (label `repo:tend`) |
 
 ## Engineering & Token Discipline (Strict)
