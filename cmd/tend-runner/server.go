@@ -276,10 +276,16 @@ func exitMsg(code int32, errMsg string) *runnerv1.OpenSessionResponse {
 }
 
 // killAndReap kills the provider's whole process group (so helpers it spawned
-// cannot outlive the session) and reaps the provider.
+// cannot outlive the session), reaps the provider, and waits briefly for the
+// rest of the process group to exit.
 func killAndReap(cmd *exec.Cmd) {
+	pgid := 0
+	if cmd.Process != nil {
+		pgid = cmd.Process.Pid
+	}
 	killProcessGroup(cmd)
 	_ = cmd.Wait()
+	waitProcessGroupGone(pgid)
 }
 
 // relayStdout forwards each stdout line as an ACPFrame. It reads whole lines so
