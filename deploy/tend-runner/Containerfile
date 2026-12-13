@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# tend-runner image (ADR 0007): the remote ACP runner plus the `tend` CLI that
+# tend-runner image (G-0007): the remote ACP runner plus the `tend` CLI that
 # provider sessions launch as their MCP bridge (`tend mcp`).
 #
 # Build from the repository root:

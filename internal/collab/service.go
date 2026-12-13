@@ -91,7 +91,7 @@ type Emitter interface {
 
 // TurnContexts resolves the context of a session's in-flight agent turn (the
 // same lookup acp.PermissionRouter uses), so a gated write's pending approval is
-// evicted when the turn is cancelled or stopped (ADR 0002).
+// evicted when the turn is cancelled or stopped (G-0004 R2).
 type TurnContexts interface {
 	TurnContext(id api.SessionID) (context.Context, bool)
 }

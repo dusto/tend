@@ -1,7 +1,7 @@
 // Package client dials the tend daemon and speaks its plugin->daemon JSON-RPC
 // contract. It is the shared connection layer for every tend client — the CLI
 // and the MCP bridge in this module, and the standalone tend-ui in its own
-// module (see docs/adr/0005). A client dials the socket, negotiates the contract
+// module (see G-0006 R3). A client dials the socket, negotiates the contract
 // version, registers its identity/role, and then issues typed Calls; this
 // package owns that sequence so callers depend on it rather than reimplementing
 // the handshake or reaching into tend's internal rpc package.

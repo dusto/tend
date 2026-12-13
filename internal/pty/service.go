@@ -146,7 +146,7 @@ func (s *Service) run(ctx context.Context, p api.PaneRunParams) (api.PaneRunResu
 		return api.PaneRunResult{}, &rpc.Error{Code: rpc.CodeInvalidParams, Message: ErrNoPane.Error()}
 	}
 	// pane.run needs a session (to attach the approval to) and is supervised by
-	// the approval below — not by task association, which is optional (ADR 0006).
+	// the approval below — not by task association, which is optional (T-0002 R2).
 	if p.SessionID == "" {
 		return api.PaneRunResult{}, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "pty: pane.run requires a session"}
 	}

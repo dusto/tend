@@ -339,7 +339,7 @@ func TestMutateUnknownSession(t *testing.T) {
 
 func TestMutateTasklessSessionAllowedWithApproval(t *testing.T) {
 	// A task-less session may mutate: approval is the supervision boundary, not
-	// task association (ADR 0006). With an approving gate the write applies.
+	// task association (T-0002 R1). With an approving gate the write applies.
 	ed := &fakeEditor{err: editor.ErrEditorUnavailable}
 	root := t.TempDir()
 	r := session.NewRegistry()

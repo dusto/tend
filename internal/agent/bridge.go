@@ -13,7 +13,7 @@ import (
 	"github.com/dusto/tend/internal/rpc"
 )
 
-// The MCP editor-tools bridge (see docs/adr/0004) is a `tend mcp` process an ACP
+// The MCP editor-tools bridge (see T-0001) is a `tend mcp` process an ACP
 // agent spawns from a session's mcpServers declaration. It lets an agent that
 // ignores ACP's client fs (e.g. Kiro) still read and — supervised — write the
 // editor's buffers by calling tend's tools. The daemon declares the bridge here,

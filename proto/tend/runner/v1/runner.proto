@@ -1,4 +1,4 @@
-// Remote runner transport between tendd and a tend-runner (ADR 0007).
+// Remote runner transport between tendd and a tend-runner (G-0007 R4).
 //
 // This contract is deliberately narrow: it carries ACP JSON-RPC frames for one
 // provider process and reverse MCP tool calls from the runner back to tendd. It

@@ -99,7 +99,7 @@ the running daemon and routes each tool call to your session's editor. The one
 requirement is that the **`tend` binary is reachable** — installed beside `tendd`
 or on the daemon's `PATH` (see [Install](#install)) — so the agent can spawn it.
 
-See [ADR 0004](docs/adr/0004-mcp-editor-tools-server.md) for the design, and
+See ADR `T-0001` (in `tend-planning`) for the design, and
 [`docs/api.md`](docs/api.md) for the underlying wire methods.
 
 ## Layout

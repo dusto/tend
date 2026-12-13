@@ -11,6 +11,49 @@ TEND (Tasked Editor-Native Delegation): a local-first, supervised Neovim AI work
 approvals, and editor/pane/LSP tool services. The Neovim plugin (`tend.nvim`) and the CLI
 talk to the daemon over a **bidirectional JSON-RPC 2.0 Unix socket**.
 
+## Architecture, ADRs & OpenSpec Store
+
+This is a **code repository**. All ADRs, living system diagrams, initiative RFCs,
+cross-repo behavioral contracts, per-repo living specs, and in-flight OpenSpec changes
+live in `tend-planning`, configured as an OpenSpec Store (G-0008 R1). Machine-readable
+wire schemas (`api/` → `schemas/`, `docs/api.md`, and `proto/tend/runner/v1/`) stay
+here (G-0009 R1).
+
+Read `../tend-planning/agents/shared-rules.md` first; shared rules are not repeated
+here. Register the store locally (`openspec store register ../tend-planning`) and use
+`openspec workset` (or keep `../tend-planning` checked out on `main`). If pinning
+contract snapshots, read contracts at the tag in `.architecture-version`.
+
+| What | Where |
+|------|-------|
+| OpenSpec Store pointer | `openspec/config.yaml` (`store: tend-planning`, config-only) |
+| This repo's ADRs (prefix `T`) | `tend-planning/adr/tend/`: cite `T-NNNN Rn` |
+| Global ADRs | `tend-planning/adr/global/`: cite `G-NNNN Rn` |
+| New ADRs | PR in `tend-planning`, **never** in this repo (G-0008 R1) |
+| Living system diagrams | `tend-planning/architecture/` |
+| Initiative designs (RFCs) | `tend-planning/rfcs/` |
+| Living specs (this repo) | `tend-planning/openspec/specs/tend/` |
+| In-flight OpenSpec changes | `tend-planning/openspec/changes/` |
+| Contracts this repo implements | `tend-planning/openspec/specs/contracts/{daemon-jsonrpc,worker-socket,runner-grpc}/spec.md` (**provider**) at `.architecture-version` |
+| Work tracking (beads) | `BEADS_DIR=../tend-planning/.beads bd ...` (label `repo:tend`) |
+
+## Engineering & Token Discipline (Strict)
+
+### 1. Code Like a Lazy Senior Dev (Minimal Diffs)
+* **Reuse before writing.** Search the repo (`rg`) for existing helpers, types, and patterns before creating new ones.
+* **No speculative abstractions.** Do not add wrappers, interfaces, feature flags, config knobs, or error handlers for hypothetical future cases. Solve only the stated problem.
+* **Touch the fewest lines possible.** Keep diffs small and local. Do not reformat, rename, or "clean up" unrelated code nearby.
+* **Delete over add.** If a requirement can be met by removing or simplifying existing code rather than adding a new branch, do that.
+
+### 2. Context & Tool Hygiene (Zero-Bloat Reads)
+* **Read surgical slices, never whole files.** Locate targets with `rg -n` first, then read only `±30` lines around the match. Never re-read a file already in context unless you edited it.
+* **Map structure before content.** List file paths or symbol signatures before opening files.
+* **Filter noisy CLI output at the shell.** Never dump raw logs from `git`, `kubectl`, `docker`, `terraform`, builds, or test suites into context. Pipe through `rg`, `head`, `tail`, `jq`, or use quiet/summary flags (`-q`, `--short`, `--stat`) so only failures and diffs enter context.
+
+### 3. Execution & Output Style
+* **Fail fast.** If an approach fails twice with the same error, stop guessing and report the exact blocker.
+* **Be terse.** No preamble, no post-edit walkthroughs, and no restating what the diff already shows. Output only the root cause, the minimal change, or direct questions.
+
 ## Dev commands
 
 ```sh
@@ -37,6 +80,7 @@ go vet ./...                   # no findings
 gofmt -l .                     # output must be empty
 golangci-lint run              # 0 issues
 go generate ./... && git diff --exit-code schemas/ docs/api.md   # no codegen drift
+../tend-planning/scripts/check-adr-refs.sh .                     # no local ADRs; valid citations
 ```
 
 ## Tech choices (ADR)
@@ -45,7 +89,7 @@ These are deliberate. Do not introduce the rejected alternatives without an expl
 
 | Area | Choice | Not |
 |---|---|---|
-| Transport | bidirectional JSON-RPC 2.0 over Unix socket for all local clients. gRPC + protobuf is permitted **only** on the `tendd` ↔ remote `tend-runner` boundary (`proto/tend/runner/v1`, ADR 0007) | gRPC / protobuf for editor/CLI/UI clients |
+| Transport | bidirectional JSON-RPC 2.0 over Unix socket for all local clients. gRPC + protobuf is permitted **only** on the `tendd` ↔ remote `tend-runner` boundary (`proto/tend/runner/v1`, G-0007 R1, G-0007 R4) | gRPC / protobuf for editor/CLI/UI clients |
 | Wire contract | Go types in `api/` are the single source of truth; codegen → `schemas/`, `docs/api.md` | hand-maintained schemas |
 | CLI | `urfave/cli` v3 (`github.com/urfave/cli/v3`) | cobra |
 | Config | struct-based decoding (TOML for provider defs) | viper |

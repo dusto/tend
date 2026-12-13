@@ -15,7 +15,7 @@ import (
 // path over a real daemon: a session started with a workspace and no task can
 // run a prompt turn (conversation), is listed with no task, AND can perform a
 // supervised file mutation — approval is the gate, not task association
-// (ADR 0006).
+// (T-0002).
 func TestTasklessSessionConversesAndMutatesWithApproval(t *testing.T) {
 	sock := fakeDaemon(t)
 	c := dial(t, sock)

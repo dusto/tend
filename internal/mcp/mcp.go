@@ -3,7 +3,7 @@
 // per line with no embedded newlines. tend advertises this server to ACP agents
 // via session/new.mcpServers so an agent can call tend's editor tools — read,
 // open, and (supervised) edit of the user's buffers — even when it does not use
-// ACP's client fs callbacks. See docs/adr/0004.
+// ACP's client fs callbacks. See T-0001.
 //
 // This is the protocol skeleton: initialize + tools/list advertise the tools;
 // tools/call is stubbed until it is wired to the daemon (a later step). The
