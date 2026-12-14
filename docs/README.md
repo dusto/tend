@@ -24,8 +24,9 @@ observed or controlled from multiple clients at once.
 | [Getting Started](getting-started.md) | Install `tendd`/`tend`, an ACP provider, `tend.nvim`, and optional `tend-ui`; run your first supervised session |
 | [Configuration](configuration.md) | `config.toml` setup for ACP providers, beads task sources, shared memory stores, summarization, and compaction |
 | [Daily Workflow](daily-workflow.md) | Sessions, selector axes, prompt context, approvals & outside-worktree consent, diffs, workspace memory, beads tasks, and compaction/resume |
+| [Document Collaboration](doc-collab.md) | Live multi-agent Markdown editing in Neovim (`@tend` directives, `staged`/`direct`/`gated` modes, `doc_*` MCP tools) and live `tend-ui` preview |
 
-*Planned guides (coming in follow-up slices): Live Multi-Agent Document Collaboration, and Optional Surfaces & Sandboxing.*
+*Planned guide (coming next): Optional Surfaces & Sandboxing.*
 
 ## Client & reference documentation
 
