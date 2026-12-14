@@ -77,8 +77,12 @@ launch directory (`cd <repo> && tend-ui`):
 - **Live collaborative Markdown preview:** Open `collab preview` from the titlebar (see
   [Document Collaboration](doc-collab.md#6-live-rendered-preview-in-tend-ui)).
 
-See [`tend-ui` Build & run](https://github.com/dusto/tend-ui#build--run) for GTK 3 /
-WebKitGTK 4.1 requirements.
+Prebuilt archives for Linux and macOS (`amd64` and `arm64`) with SHA-256 `checksums.txt`
+and GitHub Artifact Attestations (`gh attestation verify --repo dusto/tend-ui`) are
+published on [`tend-ui` Releases](https://github.com/dusto/tend-ui/releases) (unsigned
+on macOS — run `xattr -d com.apple.quarantine ./tend-ui` before first launch). See
+[`tend-ui` Install & build](https://github.com/dusto/tend-ui#install) for GTK 3 /
+WebKitGTK 4.1 requirements and source-build instructions.
 
 ## 2. Local sandboxing (`sandbox = "bwrap"`, Linux)
 
@@ -156,8 +160,16 @@ enabled = true
 
 ### Deploying `tend-runner`
 
-Full Containerfile instructions, mTLS certificate generation, Kubernetes + `gVisor`
-manifests, and `NetworkPolicy` setup live in:
+Prebuilt multi-arch (`linux/amd64`, `linux/arm64`) release images are published to GHCR
+with GitHub Artifact Attestations on every `tend` release tag:
+
+```sh
+gh attestation verify oci://ghcr.io/dusto/tend-runner:<tag> --repo dusto/tend
+podman pull ghcr.io/dusto/tend-runner:<tag>
+```
+
+Full image derivation, local Containerfile builds, mTLS certificate generation,
+Kubernetes + `gVisor` manifests, and `NetworkPolicy` setup live in:
 
 - [`deploy/k8s/README.md`](../deploy/k8s/README.md)
 - [`deploy/tend-runner/Containerfile`](../deploy/tend-runner/Containerfile)
