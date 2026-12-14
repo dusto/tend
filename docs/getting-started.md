@@ -6,23 +6,35 @@ optionally attaching `tend-ui` or terminal panels.
 
 ## Prerequisites
 
-- **OS:** Linux or macOS (`bubblewrap` local sandboxing is Linux-only).
-- **Go 1.26+** if building from source (or use prebuilt release archives).
+- **OS:** Linux or macOS (`amd64` and `arm64`; `bubblewrap` local sandboxing is Linux-only).
+- **Go 1.26+** if building from source (not needed when using prebuilt release archives).
 - **Neovim 0.12+** for [`tend.nvim`](https://github.com/dusto/tend.nvim) (uses built-in
   `vim.pack`).
 - **At least one ACP-compatible agent CLI** (for example `claude-agent-acp`,
   `codex-acp`, `agy`, or `kiro`).
-- *(Optional, for `tend-ui`)* Go 1.26+ with cgo, `gcc`, GTK 3, and WebKitGTK 4.1 dev
-  packages.
+- *(Optional, for `tend-ui`)* Prebuilt binaries are published for Linux and macOS
+  (`amd64` and `arm64`; Linux needs GTK 3 and WebKitGTK 4.1 runtime libraries). Building
+  from source additionally requires Go 1.26+ with cgo, `gcc`, and the GTK 3 / WebKitGTK 4.1
+  dev packages.
 
 ## 1. Install `tendd` and `tend`
 
 TEND ships two local binaries: `tendd` (the durable daemon) and `tend` (the CLI, TUI
 panels, and `tend mcp` bridge).
 
-**Prebuilt binaries:** Download the archive for your OS/arch from
-[Releases](https://github.com/dusto/tend/releases) and place both `tendd` and `tend` on
-your `PATH`.
+**Prebuilt binaries (recommended):** Download the archive for your OS and architecture
+(`linux_amd64`, `linux_arm64`, `darwin_amd64`, or `darwin_arm64`) plus `checksums.txt`
+from [GitHub Releases](https://github.com/dusto/tend/releases), verify integrity and
+SLSA build provenance, and extract `tendd` and `tend` onto your `PATH`:
+
+```sh
+# Verify SHA-256 checksum and GitHub build provenance attestation
+sha256sum -c --ignore-missing checksums.txt
+gh attestation verify tend_<ver>_<os>_<arch>.tar.gz --repo dusto/tend
+
+# Extract both binaries onto your PATH
+tar -xzf tend_<ver>_<os>_<arch>.tar.gz -C ~/.local/bin tendd tend
+```
 
 **From source with Go 1.26+:**
 
@@ -78,6 +90,16 @@ vim.pack.add({ "https://github.com/dusto/tend.nvim" })
 require("tend").setup({})
 ```
 
+To pin a specific release tag from
+[`tend.nvim` Releases](https://github.com/dusto/tend.nvim/releases):
+
+```lua
+vim.pack.add({
+  { src = "https://github.com/dusto/tend.nvim", version = "v0.1.0" },
+})
+require("tend").setup({})
+```
+
 Open Neovim inside any git repository and connect to the daemon:
 
 1. `:TendConnect` — attaches to `tendd` and opens the workspace for the current repo.
@@ -106,10 +128,17 @@ Send a prompt in `:TendChat` asking the agent to inspect and edit a file:
 Because `tendd` owns sessions and the durable event stream, you can attach additional
 peer clients to the same workspace without interrupting Neovim:
 
-- **Rich webview (`tend-ui`):** Build and launch from your project directory (see
-  [`tend-ui` Build & run](https://github.com/dusto/tend-ui#build--run)):
+- **Rich webview (`tend-ui`):** Download a prebuilt archive (`linux_amd64`,
+  `linux_arm64`, `darwin_amd64`, or `darwin_arm64`) from
+  [`tend-ui` Releases](https://github.com/dusto/tend-ui/releases) (verify with
+  `gh attestation verify tend-ui_<ver>_<os>_<arch>.tar.gz --repo dusto/tend-ui`), or
+  build from source (see [`tend-ui` Install & build](https://github.com/dusto/tend-ui#install)).
+  On macOS, `tend-ui` currently ships unsigned; clear the quarantine attribute after
+  extracting (`xattr -d com.apple.quarantine ./tend-ui`) before first launch. Launch
+  from your project directory:
 
   ```sh
+  tend-ui --version
   tend-ui
   ```
 
