@@ -25,8 +25,7 @@ observed or controlled from multiple clients at once.
 | [Configuration](configuration.md) | `config.toml` setup for ACP providers, beads task sources, shared memory stores, summarization, and compaction |
 | [Daily Workflow](daily-workflow.md) | Sessions, selector axes, prompt context, approvals & outside-worktree consent, diffs, workspace memory, beads tasks, and compaction/resume |
 | [Document Collaboration](doc-collab.md) | Live multi-agent Markdown editing in Neovim (`@tend` directives, `staged`/`direct`/`gated` modes, `doc_*` MCP tools) and live `tend-ui` preview |
-
-*Planned guide (coming next): Optional Surfaces & Sandboxing.*
+| [Optional Surfaces & Sandboxing](surfaces-and-sandboxing.md) | Standalone TUI shells, Kitty panels & `external_surfaces`, `tend-ui` webview & preview sandbox, Linux `bwrap` sandboxing, and remote Kubernetes + `gVisor` `tend-runner` |
 
 ## Client & reference documentation
 
