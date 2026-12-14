@@ -23,6 +23,9 @@ Start with the **[TEND User Documentation Hub](docs/README.md)**:
   compaction/resume.
 - **[Document Collaboration](docs/doc-collab.md)** — live multi-agent Markdown editing
   in Neovim (`@tend` directives, `staged`/`direct`/`gated`) with live `tend-ui` preview.
+- **[Optional Surfaces & Sandboxing](docs/surfaces-and-sandboxing.md)** — standalone
+  TUI/Kitty panels, `tend-ui` webview & preview sandbox, Linux `bwrap` sandboxing, and
+  remote Kubernetes + `gVisor` `tend-runner`.
 - **[Daemon JSON-RPC API Reference](docs/api.md)** — machine-generated wire contract
   reference.
 - **[Remote Runner Deployment](deploy/k8s/README.md)** — Kubernetes + `gVisor` manifests
