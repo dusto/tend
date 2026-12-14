@@ -4,7 +4,17 @@ Runs the remote ACP runner (G-0007 R4) in a hardened
 pod: gVisor (`runtimeClassName: gvisor`), non-root UID 10001, read-only rootfs, no service
 account token, default-deny `NetworkPolicy`, and mandatory mTLS.
 
-## 1. Build the image
+## 1. Pull or build the image
+
+Published multi-arch (`linux/amd64`, `linux/arm64`) release images are pushed to GHCR on every
+`v*` release tag with GitHub Artifact Attestations:
+
+```sh
+gh attestation verify oci://ghcr.io/dusto/tend-runner:v0.2.0 --repo dusto/tend
+podman pull ghcr.io/dusto/tend-runner:v0.2.0
+```
+
+To build a local development image from source instead:
 
 ```sh
 podman build -f deploy/tend-runner/Containerfile -t registry.example.com/tend-runner:dev .
@@ -12,8 +22,9 @@ podman push registry.example.com/tend-runner:dev
 ```
 
 The image contains `tend-runner` and `tend` (the `tend mcp` bridge) only. Add provider CLIs
-by deriving an image or mounting them read-only; see the comments in the Containerfile. Then
-update `image:` and the `--provider-allowlist` flags in `deployment.yaml`.
+by deriving an image (e.g. `FROM ghcr.io/dusto/tend-runner:v0.2.0`) or mounting them read-only;
+see the comments in the Containerfile. Then update `image:` and the `--provider-allowlist`
+flags in `deployment.yaml`.
 
 ## 2. Generate mTLS certificates
 
