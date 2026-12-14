@@ -1,18 +1,32 @@
 # tend
 
-**TEND** — Tasked Editor-Native Delegation. A local-first Neovim AI work system:
-a Go daemon (`tendd`) and CLI (`tend`) that own ACP provider processes, task-scoped
-sessions, an event bus, approvals, and editor/pane/LSP tool services. Neovim is the
-primary UX via the companion [`tend.nvim`](https://github.com/dusto/tend.nvim) plugin.
+**TEND** — Tasked Editor-Native Delegation. A local-first, supervised Neovim AI work
+system: a durable Go daemon (`tendd`), CLI & TUI panels (`tend`), and remote runner
+(`tend-runner`) that own ACP provider processes, sessions, a multiplexed durable event
+bus, approvals, document collaboration, and editor/pane/LSP tool services.
 
-The daemon and plugin communicate over a bidirectional JSON-RPC 2.0 Unix socket.
+Neovim is the primary UX via [`tend.nvim`](https://github.com/dusto/tend.nvim), with an
+optional rich webview surface via [`tend-ui`](https://github.com/dusto/tend-ui) and
+standalone terminal/Kitty panels. Local clients communicate with `tendd` over a
+bidirectional JSON-RPC 2.0 Unix socket.
 
-> Status: early scaffolding.
+## Documentation
+
+Start with the **[TEND User Documentation Hub](docs/README.md)**:
+
+- **[Getting Started](docs/getting-started.md)** — full install (`tendd`, `tend`, ACP
+  providers, `tend.nvim`, optional `tend-ui`) and your first supervised session.
+- **[Configuration](docs/configuration.md)** — `config.toml` for providers, beads task
+  sources, memory stores, summarization, and compaction.
+- **[Daemon JSON-RPC API Reference](docs/api.md)** — machine-generated wire contract
+  reference.
+- **[Remote Runner Deployment](deploy/k8s/README.md)** — Kubernetes + `gVisor` manifests
+  for `tend-runner`.
 
 ## Install
 
-`tend` ships two binaries: `tendd` (the daemon) and `tend` (the CLI / debug
-client).
+`tend` ships two local binaries: `tendd` (the daemon) and `tend` (the CLI, TUI/Kitty
+panels, and `tend mcp` bridge).
 
 **Prebuilt binaries.** Download the archive for your OS/arch (Linux or macOS,
 amd64 or arm64) from the [Releases](https://github.com/dusto/tend/releases) page
@@ -33,15 +47,15 @@ Releases are cut with GoReleaser — see [RELEASING.md](RELEASING.md).
 
 ## Quickstart
 
-1. **Install an ACP provider.** The default Claude provider is the cleanest:
+1. **Install an ACP provider** (e.g. the default Claude adapter):
 
    ```sh
-   npm i -g @agentclientprotocol/claude-agent-acp   # or: pnpm add -g …
-   command -v claude-agent-acp                       # confirm it's on PATH
+   npm i -g @agentclientprotocol/claude-agent-acp
+   command -v claude-agent-acp
    ```
 
-   `claude-agent-acp` is a built-in default, so no config file is required to
-   use it. (It uses your existing Claude auth.)
+   `claude`, `codex`, `kiro`, and `agy` are built-in defaults, so no config file is
+   required to get started.
 
 2. **Run the daemon:**
 
@@ -49,76 +63,53 @@ Releases are cut with GoReleaser — see [RELEASING.md](RELEASING.md).
    tendd          # or, from a checkout: go run ./cmd/tendd
    ```
 
-   The startup log reports the config in use and the socket it listens on
-   (`$XDG_RUNTIME_DIR/tend/tend.sock`). The daemon is a singleton per user — a
-   second `tendd` defers to the running one.
+   `tendd` is a singleton per user and listens on `$XDG_RUNTIME_DIR/tend/tend.sock`.
 
-3. **Drive it from Neovim** with the [`tend.nvim`](https://github.com/dusto/tend.nvim)
-   plugin: `:TendConnect`, then `:TendTaskNew` and `:TendSessionNew` → `:TendChat`.
-   See the plugin's docs (`:help tend.txt`).
+3. **Drive it from Neovim** with [`tend.nvim`](https://github.com/dusto/tend.nvim):
+   `:TendConnect`, then `:TendSessionNew` → `:TendChat`. Mutating actions surface as
+   approval-gated diffs automatically (tasks via `:TendTaskNew` / `:TendTaskPick` are
+   optional).
 
-### Configuration
-
-`tendd` reads a TOML config from the first of: `$TEND_CONFIG`,
-`$XDG_CONFIG_HOME/tend/config.toml`, `~/.config/tend/config.toml`. With no file
-it uses built-in defaults; a file **replaces** those defaults. A malformed or
-invalid config makes the daemon exit with an error rather than silently falling
-back. See [`config.example.toml`](config.example.toml).
-
-> The task provider is currently an in-memory stand-in (tasks do not persist
-> across restarts); the beads adapter is not yet wired into the daemon.
+For full setup including `tend-ui`, terminal panels, and `config.toml`, see
+[Getting Started](docs/getting-started.md) and [Configuration](docs/configuration.md).
 
 ## Editor tools for agents
 
-tend is **editor-fronted**: an agent's file reads and edits are meant to go
-*through* the daemon to your Neovim buffers, so an edit shows up as a diff and
-waits for your approval instead of scribbling on disk. For agents that speak
-ACP's client filesystem calls (Claude, Codex) that happens automatically. But
-some agents — **Kiro** most notably — do their own file I/O and never make those
-calls, so their edits would bypass the buffer, the diff, and the approval gate.
+TEND is **editor-fronted**: an agent's file reads and edits go *through* the daemon to
+your Neovim buffers, so an edit shows up as a diff and waits for your approval instead
+of scribbling on disk. For agents that speak ACP's client filesystem calls (Claude,
+Codex) that happens automatically. For agents that do their own file I/O (such as Kiro),
+`tendd` also exposes editor and document-collaboration operations as **MCP tools**
+automatically per session:
 
-To close that gap, tend also exposes its editor operations as **MCP tools** (the
-Model Context Protocol — the standard way to hand an agent extra tools). Every
-MCP-capable agent, including Kiro, sees these in its tool list and can call them,
-independently of whether it honors ACP's `fs` calls:
+- **`read_buffer`** — read a file as the editor sees it (live buffer when open, else disk).
+- **`open_buffer`** — open a file in your editor (non-mutating).
+- **`write_buffer`** / **`edit_buffer`** — propose supervised buffer edits that route
+  through the same change-set → approval diff flow.
 
-- **`read_buffer`** — read a file as the editor sees it (the live buffer when
-  it's open, otherwise disk), so the agent sees your unsaved edits.
-- **`open_buffer`** — open a file in your editor so you can see it. Non-mutating.
-- **`write_buffer`** — propose replacing a file's whole content.
-- **`edit_buffer`** — propose targeted edits to part of a file.
-
-`write_buffer` and `edit_buffer` are **supervised**: each proposal runs through
-the same change-set → approval flow as any other tend edit, so you review a diff
-and it lands in your live buffer only if you approve — even for Kiro.
-
-**No setup.** The daemon declares this MCP server to the agent automatically, per
-session (via ACP's `session/new.mcpServers`); there is nothing to configure and
-nothing to run by hand. Under the hood the agent spawns `tend mcp`, which dials
-the running daemon and routes each tool call to your session's editor. The one
-requirement is that the **`tend` binary is reachable** — installed beside `tendd`
-or on the daemon's `PATH` (see [Install](#install)) — so the agent can spawn it.
-
-See ADR `T-0001` (in `tend-planning`) for the design, and
-[`docs/api.md`](docs/api.md) for the underlying wire methods.
+No manual setup is required: `tendd` declares the MCP server to the agent automatically
+and the agent spawns `tend mcp`. The only requirement is that the **`tend` binary is
+reachable** (beside `tendd` or on `tendd`'s `PATH`). See [`docs/api.md`](docs/api.md)
+for the underlying wire methods.
 
 ## Layout
 
 - `cmd/tendd` — daemon entrypoint
-- `cmd/tend` — CLI / debug client
-- `client/` — shared daemon-socket client (dial + handshake + register + call, with typed error codes), used by the CLI, the MCP bridge, and external clients like tend-ui; `client/clienttest` is a fake daemon for external clients' tests
-- `internal/rpc` — JSON-RPC socket server (bidirectional)
-- `internal/acp` — generic ACP client, provider registry, process pool, session lifecycle
-- `internal/tasks` — task provider interface + beads adapter
+- `cmd/tend` — CLI, standalone TUI/Kitty panels, and `tend mcp` bridge
+- `cmd/tend-runner` — remote gRPC + mTLS runner server (for Kubernetes + `gVisor`)
+- `client/` — shared daemon-socket Go client (`client/clienttest` provides a fake daemon for client tests)
+- `internal/rpc` — bidirectional JSON-RPC 2.0 socket server
+- `internal/acp` — generic ACP client, provider registry, process pool, and pluggable runners (`Local`, `Bwrap`, `GRPC`)
+- `internal/approvals` — workspace-channel approval gate and pending state
+- `internal/collab` — live multi-agent document collaboration (`collab.*`, `doc:*`)
 - `internal/events` — multiplexed per-stream event bus, durable log, replay, compaction
-- `internal/approvals` — approval gate and pending state
-- `internal/editor` — Neovim buffer/selection/diagnostics tools
-- `internal/pty` — daemon-owned PTY/pane management
-- `internal/lsp` — LSP code-intelligence tools
-- `internal/memory` — memory search/write tools
-- `api/` — single source of truth for the JSON-RPC wire contract (codegen input)
+- `internal/editor` / `internal/files` / `internal/lsp` / `internal/pty` / `internal/mcp` — editor, file, LSP, pane, and MCP tool services
+- `internal/memory` / `internal/tasks` — workspace memory/steering and beads task adapter
+- `internal/tui` / `internal/term/kitty` — standalone terminal UI shells and Kitty dock/float adapter
+- `api/` — single source of truth for the daemon JSON-RPC wire contract (codegen input)
+- `proto/tend/runner/v1/` — remote runner gRPC protobuf definitions
 - `schemas/` — generated JSON Schemas
-- `docs/` — generated API reference and docs
+- `docs/` — user documentation hub and generated API reference (`docs/api.md`)
 
 ## License
 
