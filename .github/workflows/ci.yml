@@ -64,6 +64,14 @@ jobs:
           install-only: true
       - run: goreleaser check
 
+  scripts-test:
+    name: release scripts unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: run python script tests
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
   pr-title:
     name: conventional PR title
     if: github.event_name == 'pull_request'

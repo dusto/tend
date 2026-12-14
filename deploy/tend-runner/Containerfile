@@ -10,15 +10,18 @@
 # UID/GID 10001, and is compatible with a read-only root filesystem. Writable
 # paths (/worktree, /run/tend, /tmp) are expected to be mounted volumes.
 
-FROM docker.io/library/golang:1.26 AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26 AS build
+ARG TARGETOS=linux
+ARG TARGETARCH
+ARG VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-ENV CGO_ENABLED=0 GOOS=linux
+ENV CGO_ENABLED=0
 RUN mkdir /out && \
-    go build -trimpath -ldflags="-s -w" -o /out/tend-runner ./cmd/tend-runner && \
-    go build -trimpath -ldflags="-s -w" -o /out/tend ./cmd/tend && \
+    GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X github.com/dusto/tend/internal/version.Version=${VERSION}" -o /out/tend-runner ./cmd/tend-runner && \
+    GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X github.com/dusto/tend/internal/version.Version=${VERSION}" -o /out/tend ./cmd/tend && \
     mkdir -p /out/worktree /out/run/tend /out/tmp
 
 FROM gcr.io/distroless/static-debian12:nonroot
