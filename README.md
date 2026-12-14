@@ -18,6 +18,9 @@ Start with the **[TEND User Documentation Hub](docs/README.md)**:
   providers, `tend.nvim`, optional `tend-ui`) and your first supervised session.
 - **[Configuration](docs/configuration.md)** — `config.toml` for providers, beads task
   sources, memory stores, summarization, and compaction.
+- **[Daily Workflow](docs/daily-workflow.md)** — sessions, prompt context, approvals &
+  outside-worktree consent, diffs, workspace memory, optional beads tasks, and
+  compaction/resume.
 - **[Daemon JSON-RPC API Reference](docs/api.md)** — machine-generated wire contract
   reference.
 - **[Remote Runner Deployment](deploy/k8s/README.md)** — Kubernetes + `gVisor` manifests
