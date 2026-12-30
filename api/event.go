@@ -309,12 +309,15 @@ type ApprovalRequested struct {
 	Kind       string     `json:"kind"` // "file_edit" | "pane_run" | "code_action" | ...
 }
 
-// ApprovalResolved signals that a pending approval was resolved.
+// ApprovalResolved signals that a pending approval was resolved. Responder is
+// the client id that answered it; it is empty when the daemon evicted the
+// approval (turn ended or session no longer awaiting approval).
 type ApprovalResolved struct {
 	SessionID  SessionID  `json:"session_id"`
 	ApprovalID ApprovalID `json:"approval_id"`
 	Approved   bool       `json:"approved"`
 	Reason     string     `json:"reason,omitempty"`
+	Responder  ClientID   `json:"responder,omitempty"`
 }
 
 // AgentError signals that a session's turn failed.

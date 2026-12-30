@@ -13,6 +13,7 @@ import (
 type fakeResponder struct{ capable bool }
 
 func (f fakeResponder) CanRespondToPrompts() bool { return f.capable }
+func (f fakeResponder) ClientID() api.ClientID    { return "tend-approvals-1" }
 
 func selfFn(capable, registered bool) SelfFunc {
 	return func() (Responder, bool) {
@@ -66,6 +67,22 @@ func TestResponderRespondCapabilityGated(t *testing.T) {
 	}
 	if o := <-out; !o.Approved {
 		t.Errorf("outcome = %+v, want approved", o)
+	}
+}
+
+// The resolving client is attributed on approval_resolved.responder, so every
+// surface can show who decided.
+func TestResponderRespondCarriesResponder(t *testing.T) {
+	g, store := newGate(t)
+	out := startPending(t, g, nil)
+	if _, err := (&responder{gate: g, self: selfFn(true, true)}).respond(context.Background(), api.ApprovalRespondParams{ApprovalID: "appr-1", Approved: true}); err != nil {
+		t.Fatalf("respond: %v", err)
+	}
+	<-out
+	evs, _, _ := store.Read("workspace:ws1", 0, 10)
+	var resolved api.ApprovalResolved
+	if len(evs) != 2 || json.Unmarshal(evs[1].Payload, &resolved) != nil || resolved.Responder != "tend-approvals-1" {
+		t.Fatalf("approval_resolved = %+v (events %d), want responder tend-approvals-1", resolved, len(evs))
 	}
 }
 

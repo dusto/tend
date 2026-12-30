@@ -143,7 +143,14 @@ func TestApprovalsShellApprovesAndDenies(t *testing.T) {
 		approval("a2", "s2", api.ApprovalCodeAction, api.ApprovalDetail{CodeAction: &api.CodeActionApproval{Title: "rename", URI: "file:///x.go"}}, t),
 	}
 	f.on("approval.list", func(json.RawMessage) (any, error) { return api.ApprovalListResult{Approvals: pending}, nil })
-	f.on("approval.respond", func(json.RawMessage) (any, error) { return api.ApprovalRespondResult{}, nil })
+	// Like the daemon, a respond resolves the approval and announces it on the
+	// workspace stream; the console drops it only on that event (G-0015 R1).
+	f.on("approval.respond", func(raw json.RawMessage) (any, error) {
+		var p api.ApprovalRespondParams
+		_ = json.Unmarshal(raw, &p)
+		f.push(api.WorkspaceStream(testWS), "approval_resolved", api.ApprovalResolved{ApprovalID: p.ApprovalID, Approved: p.Approved})
+		return api.ApprovalRespondResult{}, nil
+	})
 
 	s := panelShell(t, Config{Socket: f.socket, Workspace: testWS}, NewApprovals(testWS))
 	waitFor(t, "pending list rendered", func() bool { return strings.Contains(s.out.String(), "Approvals (2 pending)") })
@@ -154,6 +161,7 @@ func TestApprovalsShellApprovesAndDenies(t *testing.T) {
 
 	s.key(t, "a")
 	waitFor(t, "approve sent", func() bool { return len(f.called("approval.respond")) == 1 })
+	waitFor(t, "a1 resolved", func() bool { return strings.Contains(s.out.String(), "Approvals (1 pending)") })
 	s.key(t, "d")
 	waitFor(t, "deny sent", func() bool { return len(f.called("approval.respond")) == 2 })
 

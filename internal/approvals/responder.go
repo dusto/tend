@@ -3,6 +3,7 @@ package approvals
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/dusto/tend/api"
 	"github.com/dusto/tend/internal/dispatch"
@@ -15,10 +16,12 @@ const (
 	MethodRespond = "approval.respond"
 )
 
-// Responder is the capability a connection must have to resolve a prompt.
-// *client.Client satisfies it.
+// Responder is the capability a connection must have to resolve a prompt, plus
+// its identity for logging and approval_resolved.responder. *client.Client
+// satisfies it.
 type Responder interface {
 	CanRespondToPrompts() bool
+	ClientID() api.ClientID
 }
 
 // SelfFunc returns the calling connection's responder identity, and whether one
@@ -60,11 +63,27 @@ func (h *responder) list(_ context.Context, p api.ApprovalListParams) (api.Appro
 }
 
 func (h *responder) respond(_ context.Context, p api.ApprovalRespondParams) (api.ApprovalRespondResult, error) {
+	res, err := h.resolve(p)
+	var client api.ClientID
+	if who, ok := h.self(); ok {
+		client = who.ClientID()
+	}
+	// Every respond is logged, success or not, so a decision that "didn't take
+	// effect" can be traced from the daemon log alone (G-0015 R3).
+	if err != nil {
+		slog.Info("approvals: respond", "client", client, "approval", p.ApprovalID, "approved", p.Approved, "result", "error", "err", err)
+	} else {
+		slog.Info("approvals: respond", "client", client, "approval", p.ApprovalID, "approved", p.Approved, "result", "ok")
+	}
+	return res, err
+}
+
+func (h *responder) resolve(p api.ApprovalRespondParams) (api.ApprovalRespondResult, error) {
 	who, ok := h.self()
 	if !ok || !who.CanRespondToPrompts() {
 		return api.ApprovalRespondResult{}, &rpc.Error{Code: api.ErrNotPromptCapable, Message: "approvals: client is not prompt-capable"}
 	}
-	err := h.gate.Resolve(p.ApprovalID, Decision{Approved: p.Approved, Reason: p.Reason})
+	err := h.gate.Resolve(p.ApprovalID, Decision{Approved: p.Approved, Reason: p.Reason, Responder: who.ClientID()})
 	switch {
 	case err == nil:
 		return api.ApprovalRespondResult{}, nil

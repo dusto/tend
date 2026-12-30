@@ -200,3 +200,98 @@ func messagesText(c *Client, stream api.StreamID) string {
 	}
 	return b.String()
 }
+
+// TestACPPermissionResolvedBySecondClient is the "accept from the kitty panel /
+// nvim doesn't take effect" regression: the session is driven by one client
+// (the editor) while a second, observer-role but prompt-capable client (the
+// `tend approvals` console) answers the agent_tool approval. The agent must get
+// selected:allow, and approval_resolved names the console as the responder.
+func TestACPPermissionResolvedBySecondClient(t *testing.T) {
+	sock := fakeDaemon(t)
+	ed := dial(t, sock)
+	mustCall(t, ed, "daemon.hello", api.HelloParams{}, &api.HelloResult{})
+	mustCall(t, ed, "client.register", api.ClientRegisterParams{ClientID: "ed", Role: api.RoleEditor, PromptCapable: true}, &api.ClientRegisterResult{})
+	console := dial(t, sock)
+	mustCall(t, console, "daemon.hello", api.HelloParams{}, &api.HelloResult{})
+	mustCall(t, console, "client.register", api.ClientRegisterParams{ClientID: "tend-approvals-1", Role: api.RoleObserver, PromptCapable: true, Surfaces: []string{api.SurfaceApprovals}, WorkspaceID: "ws1"}, &api.ClientRegisterResult{})
+
+	var started api.AgentStartResult
+	mustCall(t, ed, "agent.start", api.AgentStartParams{ProviderID: "codex", WorkspaceID: "ws1", WorktreeRoot: t.TempDir()}, &started)
+	mustCall(t, ed, "events.subscribe", api.EventsSubscribeParams{StreamID: started.StreamID}, &api.EventsSubscribeResult{})
+	wsStream := api.WorkspaceStream("ws1")
+	mustCall(t, console, "events.subscribe", api.EventsSubscribeParams{StreamID: wsStream}, &api.EventsSubscribeResult{})
+
+	turnDone := make(chan error, 1)
+	go func() {
+		var res api.AgentPromptResult
+		cx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		turnDone <- ed.Call(cx, "agent.prompt", api.AgentPromptParams{SessionID: started.SessionID, Text: "reqperm"}, &res)
+	}()
+
+	requested := waitApproval(t, console, wsStream, 5*time.Second)
+	mustCall(t, console, "approval.respond", api.ApprovalRespondParams{ApprovalID: requested.ApprovalID, Approved: true}, &api.ApprovalRespondResult{})
+
+	if resolved := waitResolved(t, console, wsStream, requested.ApprovalID, 5*time.Second); !resolved.Approved || resolved.Responder != "tend-approvals-1" {
+		t.Errorf("approval_resolved = %+v, want approved by tend-approvals-1", resolved)
+	}
+	if !waitMessageContains(t, ed, started.StreamID, "PERM:selected:allow", 5*time.Second) {
+		t.Fatalf("agent did not receive selected:allow; got %q", messagesText(ed, started.StreamID))
+	}
+	select {
+	case err := <-turnDone:
+		if err != nil {
+			t.Fatalf("prompt turn: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn did not end after the approval was resolved")
+	}
+}
+
+// TestACPPermissionParallelToolCalls: an agent asking permission for two tools
+// at once (parallel tool calls) gets two answerable approvals in one session,
+// instead of the second being cancelled.
+func TestACPPermissionParallelToolCalls(t *testing.T) {
+	c := dial(t, fakeDaemon(t))
+	mustCall(t, c, "daemon.hello", api.HelloParams{}, &api.HelloResult{})
+	mustCall(t, c, "client.register", api.ClientRegisterParams{ClientID: "ed", Role: api.RoleEditor, PromptCapable: true}, &api.ClientRegisterResult{})
+
+	var started api.AgentStartResult
+	mustCall(t, c, "agent.start", api.AgentStartParams{ProviderID: "codex", WorkspaceID: "ws1", WorktreeRoot: t.TempDir()}, &started)
+	mustCall(t, c, "events.subscribe", api.EventsSubscribeParams{StreamID: started.StreamID}, &api.EventsSubscribeResult{})
+
+	turnDone := make(chan error, 1)
+	go func() {
+		var res api.AgentPromptResult
+		cx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		turnDone <- c.Call(cx, "agent.prompt", api.AgentPromptParams{SessionID: started.SessionID, Text: "reqperm2"}, &res)
+	}()
+
+	var list api.ApprovalListResult
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		mustCall(t, c, "approval.list", api.ApprovalListParams{SessionID: started.SessionID}, &list)
+		if len(list.Approvals) == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(list.Approvals) != 2 {
+		t.Fatalf("approval.list = %+v, want two pending", list.Approvals)
+	}
+	mustCall(t, c, "approval.respond", api.ApprovalRespondParams{ApprovalID: list.Approvals[0].ApprovalID, Approved: true}, &api.ApprovalRespondResult{})
+	mustCall(t, c, "approval.respond", api.ApprovalRespondParams{ApprovalID: list.Approvals[1].ApprovalID, Approved: false}, &api.ApprovalRespondResult{})
+
+	if !waitMessageContains(t, c, started.StreamID, "PERM2:selected:allow,selected:reject", 5*time.Second) {
+		t.Fatalf("agent outcomes wrong; got %q", messagesText(c, started.StreamID))
+	}
+	select {
+	case err := <-turnDone:
+		if err != nil {
+			t.Fatalf("prompt turn: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn did not end")
+	}
+}

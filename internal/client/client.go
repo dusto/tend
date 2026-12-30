@@ -110,6 +110,9 @@ func (c *Client) IsEditor() bool { return c.Caps.Role == api.RoleEditor }
 // clarification prompts.
 func (c *Client) CanRespondToPrompts() bool { return c.Caps.PromptCapable }
 
+// ClientID returns the client's id (approvals use it to attribute a decision).
+func (c *Client) ClientID() api.ClientID { return c.ID }
+
 // Registry holds the currently connected clients, keyed by client id. It is safe
 // for concurrent use.
 type Registry struct {

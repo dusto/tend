@@ -190,11 +190,17 @@ func TestApprovalsDecide(t *testing.T) {
 			if p.ApprovalID != "a1" || p.Approved != tc.approved || p.Reason != tc.reason {
 				t.Errorf("params = %+v", p)
 			}
-			if len(a.Items) != 1 || a.Items[0].ApprovalID != "a2" {
-				t.Errorf("items after decide = %+v", a.Items)
+			// A successful respond does not remove the approval: it leaves only on
+			// approval_resolved (G-0015 R1).
+			if len(a.Items) != 2 {
+				t.Errorf("items after decide = %+v, want both still listed", a.Items)
 			}
 			if !strings.Contains(a.Notice, "a1") {
 				t.Errorf("notice = %q", a.Notice)
+			}
+			a.Event(api.Event{Type: "approval_resolved", Payload: mustJSON(t, api.ApprovalResolved{ApprovalID: "a1"})})
+			if len(a.Items) != 1 || a.Items[0].ApprovalID != "a2" {
+				t.Errorf("items after approval_resolved = %+v", a.Items)
 			}
 		})
 	}
@@ -204,8 +210,27 @@ func TestApprovalsDecide(t *testing.T) {
 		a.Set([]api.ApprovalSummary{approval("a1", "s1", api.ApprovalPaneOpen, api.ApprovalDetail{PaneOpen: &api.PaneOpenApproval{}}, t)})
 		c := &fakeCaller{errs: map[string]error{"approval.respond": errors.New("observer cannot respond")}}
 		a.Key(context.Background(), c, "a")
-		if len(a.Items) != 1 || !strings.Contains(a.Notice, "observer cannot respond") {
-			t.Errorf("items=%d notice=%q", len(a.Items), a.Notice)
+		if len(a.Items) != 1 || !strings.Contains(a.Failure, "observer cannot respond") {
+			t.Errorf("items=%d failure=%q", len(a.Items), a.Failure)
+		}
+		// The failure renders as a banner (not the footer notice) until dismissed.
+		if v := a.View(80, 20, Style{}); !strings.Contains(v, "✗ approved failed for a1") {
+			t.Errorf("view lacks failure banner:\n%s", v)
+		}
+		a.Key(context.Background(), c, "j")
+		if a.Failure != "" {
+			t.Errorf("a key press should dismiss the banner, got %q", a.Failure)
+		}
+	})
+
+	t.Run("failure clears when the approval resolves elsewhere", func(t *testing.T) {
+		a := NewApprovals("")
+		a.Set([]api.ApprovalSummary{approval("a1", "s1", api.ApprovalPaneOpen, api.ApprovalDetail{PaneOpen: &api.PaneOpenApproval{}}, t)})
+		c := &fakeCaller{errs: map[string]error{"approval.respond": errors.New("unknown approval")}}
+		a.Key(context.Background(), c, "a")
+		a.Event(api.Event{Type: "approval_resolved", Payload: mustJSON(t, api.ApprovalResolved{ApprovalID: "a1"})})
+		if a.Failure != "" || len(a.Items) != 0 {
+			t.Errorf("failure=%q items=%d after resolve", a.Failure, len(a.Items))
 		}
 	})
 
