@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -331,4 +332,85 @@ func TestRequestReRaisesAfterEviction(t *testing.T) {
 	if last.Type != "approval_requested" || req.ApprovalID != "appr-2" {
 		t.Errorf("last event = %+v (%+v), want a fresh approval_requested appr-2", last, req)
 	}
+}
+
+// seqGate returns a gate whose approval ids are appr-1, appr-2, ...
+func seqGate(t *testing.T) *Gate {
+	t.Helper()
+	var n atomic.Int64
+	return NewGate(nil, Options{NewID: func() api.ApprovalID { return api.ApprovalID(fmt.Sprintf("appr-%d", n.Add(1))) }})
+}
+
+// Parallel tool calls: a session may hold several pending approvals. It stays
+// waiting_approval until the last one resolves, and each is answerable.
+func TestParallelApprovalsInOneSession(t *testing.T) {
+	g := seqGate(t)
+	sess := runningSession(t)
+	outs := make(chan Outcome, 2)
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			o, err := g.Request(context.Background(), sess, api.ApprovalAgentTool, nil)
+			errs <- err
+			outs <- o
+		}()
+	}
+	waitFor(t, func() bool { return len(g.List()) == 2 })
+	if sess.Status() != api.StatusWaitingApproval {
+		t.Fatalf("status = %q, want waiting_approval", sess.Status())
+	}
+
+	if err := g.Resolve("appr-1", Decision{Approved: true}); err != nil {
+		t.Fatalf("Resolve appr-1: %v", err)
+	}
+	if err := <-errs; err != nil {
+		t.Fatalf("Request: %v", err)
+	}
+	<-outs
+	// The other approval is still pending, so the session keeps waiting on it.
+	if sess.Status() != api.StatusWaitingApproval {
+		t.Fatalf("status after first resolve = %q, want waiting_approval", sess.Status())
+	}
+	if p, ok := sess.Pending(); !ok || p.ID != "appr-2" {
+		t.Fatalf("pending = %+v, ok=%v, want appr-2", p, ok)
+	}
+
+	if err := g.Resolve("appr-2", Decision{Approved: false}); err != nil {
+		t.Fatalf("Resolve appr-2: %v", err)
+	}
+	if err := <-errs; err != nil {
+		t.Fatalf("Request: %v", err)
+	}
+	if o := <-outs; o.Approved {
+		t.Errorf("second outcome = %+v, want denied", o)
+	}
+	if sess.Status() != api.StatusRunning {
+		t.Errorf("status after last resolve = %q, want running", sess.Status())
+	}
+}
+
+// With another approval still pending, a session that has left
+// waiting_approval makes the resolve stale: it is refused and denied.
+func TestParallelApprovalsStaleResolveDenies(t *testing.T) {
+	g := seqGate(t)
+	sess := runningSession(t)
+	outs := make(chan Outcome, 2)
+	for range 2 {
+		go func() {
+			o, _ := g.Request(context.Background(), sess, api.ApprovalAgentTool, nil)
+			outs <- o
+		}()
+	}
+	waitFor(t, func() bool { return len(g.List()) == 2 })
+	if err := sess.SetStatus(api.StatusEnded, nil); err != nil {
+		t.Fatalf("end session: %v", err)
+	}
+	if err := g.Resolve("appr-1", Decision{Approved: true}); err == nil {
+		t.Fatal("Resolve on an ended session should fail")
+	}
+	if o := <-outs; o.Approved {
+		t.Errorf("stale outcome = %+v, want denied", o)
+	}
+	_ = g.Resolve("appr-2", Decision{})
+	<-outs
 }

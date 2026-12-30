@@ -87,8 +87,10 @@ var allowed = map[api.SessionStatus]map[api.SessionStatus]bool{
 		api.StatusIdle: true, api.StatusWaitingApproval: true, api.StatusWaitingClarification: true,
 		api.StatusError: true, api.StatusEnded: true,
 	},
+	// waiting_approval -> waiting_approval: a further approval raised while one is
+	// pending (parallel tool calls); the gate re-points the pending marker.
 	api.StatusWaitingApproval: {
-		api.StatusRunning: true, api.StatusIdle: true, api.StatusError: true, api.StatusEnded: true,
+		api.StatusRunning: true, api.StatusWaitingApproval: true, api.StatusIdle: true, api.StatusError: true, api.StatusEnded: true,
 	},
 	api.StatusWaitingClarification: {
 		api.StatusRunning: true, api.StatusIdle: true, api.StatusError: true, api.StatusEnded: true,

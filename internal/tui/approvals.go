@@ -21,6 +21,10 @@ type Approvals struct {
 	Sel       int
 	// Notice is the last action result, shown in the footer.
 	Notice string
+	// Failure is the last failed approval.respond, shown as a red banner until the
+	// next key press or until the failed approval leaves the list (G-0015 R2).
+	Failure  string
+	failedID api.ApprovalID
 	// Expanded gives the selected approval's detail the whole screen.
 	Expanded bool
 	// scroll is the first visible wrapped detail line of the selected approval;
@@ -77,7 +81,12 @@ func (a *Approvals) Set(items []api.ApprovalSummary) {
 			a.Sel = i
 		}
 	}
+	if !slices.ContainsFunc(items, func(it api.ApprovalSummary) bool { return it.ApprovalID == a.failedID }) {
+		a.clearFailure()
+	}
 }
+
+func (a *Approvals) clearFailure() { a.Failure, a.failedID = "", "" }
 
 // Event implements Panel: a resolution drops the approval immediately; a new
 // request needs its detail, so it asks for a re-fetch.
@@ -99,6 +108,9 @@ func (a *Approvals) Event(ev api.Event) bool {
 // approval (by id) when it is still pending; if the selected one was removed, the
 // neighbour that takes its place is selected.
 func (a *Approvals) Remove(id api.ApprovalID) {
+	if id == a.failedID {
+		a.clearFailure()
+	}
 	var keep api.ApprovalID
 	if cur, ok := a.Selected(); ok && cur.ApprovalID != id {
 		keep = cur.ApprovalID
@@ -133,6 +145,7 @@ func (a *Approvals) Move(delta int) {
 // Key implements Panel.
 func (a *Approvals) Key(ctx context.Context, c Caller, k Key) bool {
 	a.syncScroll()
+	a.clearFailure() // any key dismisses the failure banner
 	switch k {
 	case "q", KeyCtrlC, KeyCtrlD:
 		return true
@@ -192,11 +205,14 @@ func (a *Approvals) decide(ctx context.Context, c Caller, approved bool) {
 		verb = "denied"
 	}
 	if err := c.Call(ctx, "approval.respond", params, &api.ApprovalRespondResult{}); err != nil {
-		a.Notice = fmt.Sprintf("%s failed: %v", verb, err)
+		a.Failure = fmt.Sprintf("✗ %s failed for %s: %v", verb, cur.ApprovalID, err)
+		a.failedID = cur.ApprovalID
+		a.Notice = ""
 		return
 	}
-	a.Remove(cur.ApprovalID)
-	a.Notice = fmt.Sprintf("%s %s", verb, cur.ApprovalID)
+	// The approval leaves the list only when approval_resolved arrives (or a
+	// re-fetch drops it), never optimistically (G-0015 R1).
+	a.Notice = fmt.Sprintf("%s %s ✓", verb, cur.ApprovalID)
 }
 
 // View implements Panel. With h <= 0 it lists every approval with its full
@@ -261,7 +277,11 @@ func (a *Approvals) View(w, h int, st Style) string {
 	for len(out) < h-2 {
 		out = append(out, "")
 	}
-	out = append(out, st.Yellow(fit(cleanLine(a.Notice), w)),
+	status := st.Yellow(fit(cleanLine(a.Notice), w))
+	if a.Failure != "" {
+		status = st.Bold(st.Red(st.Reverse(fit(cleanLine(a.Failure), w))))
+	}
+	out = append(out, status,
 		st.Dim(fit("[a]pprove [d]eny [j/k] select [J/K PgUp/PgDn] scroll [e]xpand [q]uit", w)))
 	return strings.Join(out, "\n")
 }

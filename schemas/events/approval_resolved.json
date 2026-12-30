@@ -12,6 +12,9 @@
     },
     "reason": {
       "type": "string"
+    },
+    "responder": {
+      "type": "string"
     }
   },
   "additionalProperties": false,

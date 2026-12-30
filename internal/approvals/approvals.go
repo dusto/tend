@@ -33,10 +33,12 @@ import (
 // (it was never created, already resolved, or its turn was cancelled).
 var ErrUnknownApproval = errors.New("approvals: unknown or already-resolved approval")
 
-// Decision resolves a pending approval.
+// Decision resolves a pending approval. Responder is the answering client's id,
+// carried on approval_resolved so every surface can show who decided.
 type Decision struct {
-	Approved bool
-	Reason   string
+	Approved  bool
+	Reason    string
+	Responder api.ClientID
 }
 
 // Outcome is what Request returns once an approval is resolved: the decision the
@@ -114,9 +116,6 @@ func NewGate(emit Emitter, opts Options) *Gate {
 // session's status in that case.
 func (g *Gate) Request(ctx context.Context, sess *session.Session, kind string, detail json.RawMessage) (Outcome, error) {
 	id := g.newID()
-	if err := sess.SetStatus(api.StatusWaitingApproval, &session.Pending{Kind: api.PendingApproval, ID: string(id)}); err != nil {
-		return Outcome{}, err
-	}
 	p := &pending{
 		id:      id,
 		sess:    sess,
@@ -125,7 +124,15 @@ func (g *Gate) Request(ctx context.Context, sess *session.Session, kind string, 
 		created: g.now(),
 		resolve: make(chan Outcome, 1),
 	}
+	// Register and enter waiting_approval under g.mu so a concurrent Resolve on
+	// the same session sees this approval when deciding whether the session may
+	// return to running. A session already waiting on another approval (parallel
+	// tool calls) stays waiting, with its pending marker on the newest.
 	g.mu.Lock()
+	if err := sess.SetStatus(api.StatusWaitingApproval, &session.Pending{Kind: api.PendingApproval, ID: string(id)}); err != nil {
+		g.mu.Unlock()
+		return Outcome{}, err
+	}
 	g.pending[id] = p
 	g.mu.Unlock()
 
@@ -174,13 +181,11 @@ func (g *Gate) Request(ctx context.Context, sess *session.Session, kind string, 
 // eviction-shaped approval_resolved(Approved=false) to clear subscribed clients
 // live. The session's terminal status is left as it is.
 func (g *Gate) Resolve(id api.ApprovalID, d Decision) error {
-	p := g.claim(id)
+	p, err := g.claimAndSettle(id)
 	if p == nil {
 		return ErrUnknownApproval
 	}
-	// A resolved approval (approved or denied) returns the turn to running:
-	// either the action executes or the agent is told it was rejected.
-	if err := p.sess.SetStatus(api.StatusRunning, nil); err != nil {
+	if err != nil {
 		g.emit2(api.WorkspaceStream(p.sess.WorkspaceID), "approval_resolved", api.ApprovalResolved{
 			SessionID:  p.sess.ID,
 			ApprovalID: id,
@@ -191,12 +196,13 @@ func (g *Gate) Resolve(id api.ApprovalID, d Decision) error {
 		return fmt.Errorf("approvals: resolve %s: %w", id, err)
 	}
 
-	out := Outcome(d)
+	out := Outcome{Approved: d.Approved, Reason: d.Reason}
 	g.emit2(api.WorkspaceStream(p.sess.WorkspaceID), "approval_resolved", api.ApprovalResolved{
 		SessionID:  p.sess.ID,
 		ApprovalID: id,
 		Approved:   d.Approved,
 		Reason:     d.Reason,
+		Responder:  d.Responder,
 	})
 	p.resolve <- out
 	return nil
@@ -236,6 +242,32 @@ func (g *Gate) claim(id api.ApprovalID) *pending {
 		delete(g.pending, id)
 	}
 	return p
+}
+
+// claimAndSettle claims id and moves its session to the status that follows the
+// resolution, atomically with respect to Request. It returns nil when id is not
+// pending. A resolved approval (approved or denied) returns the turn to running —
+// unless another approval of the same session is still pending, in which case the
+// session stays waiting_approval with its pending marker on that one. A non-nil
+// error means the session had already left waiting_approval (stale approval).
+func (g *Gate) claimAndSettle(id api.ApprovalID) (*pending, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.pending[id]
+	if p == nil {
+		return nil, nil
+	}
+	delete(g.pending, id)
+	for _, other := range g.pending {
+		if other.sess != p.sess {
+			continue
+		}
+		if st := p.sess.Status(); st != api.StatusWaitingApproval {
+			return p, fmt.Errorf("session %s: not awaiting approval (status %s)", p.sess.ID, st)
+		}
+		return p, p.sess.SetStatus(api.StatusWaitingApproval, &session.Pending{Kind: api.PendingApproval, ID: string(other.id)})
+	}
+	return p, p.sess.SetStatus(api.StatusRunning, nil)
 }
 
 // emit2 publishes an approval event on stream, tagging it with the event scope

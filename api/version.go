@@ -88,7 +88,9 @@ const (
 	// document collaboration) — additive: they arrive only on a doc stream a
 	// client explicitly subscribes to; 1.6.0 added the client_surfaces_updated
 	// workspace event (the set of UI surfaces owned by live clients changed) —
-	// additive, ignorable by a client that does not coordinate surfaces.
+	// additive, ignorable by a client that does not coordinate surfaces; 1.7.0
+	// added approval_resolved.responder (the client id that answered the approval,
+	// empty on eviction) — additive, ignorable by a client that does not show it.
 	//
 	// This is a BREAKING (major) bump, not a minor one. Removing approvals from
 	// the session stream / prompt.raise silently strips live approval delivery
@@ -98,7 +100,7 @@ const (
 	// instead of losing prompts silently — the house rule is reject-at-handshake,
 	// not degrade-in-place. A client is compatible again once it subscribes to the
 	// workspace stream and pins daemon_to_client >= 1.0.0.
-	DaemonToClientVersion = "1.6.0"
+	DaemonToClientVersion = "1.7.0"
 )
 
 // Versions reports the contract version of each method set.

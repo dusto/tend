@@ -88,6 +88,18 @@ func RunFakeACP() {
 			// approval), then streams the outcome as "PERM:<outcome>[:<optionId>]" so a
 			// test can assert the mapping. Gated behind the marker so the default turn
 			// keeps its fixed shape.
+			// "reqperm2" requests permission for two tools concurrently (parallel
+			// tool calls) and streams both outcomes, sorted, as "PERM2:<a>,<b>".
+			if firstText(p.Prompt) == "reqperm2" {
+				res := make(chan string, 2)
+				for range 2 {
+					go func() { res <- requestPermission(conn, p.SessionID) }()
+				}
+				got := []string{<-res, <-res}
+				sort.Strings(got)
+				send(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": "PERM2:" + strings.Join(got, ",")}})
+				return acp.PromptResult{StopReason: "end_turn"}, nil
+			}
 			if firstText(p.Prompt) == "reqperm" {
 				send(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": "PERM:" + requestPermission(conn, p.SessionID)}})
 				return acp.PromptResult{StopReason: "end_turn"}, nil
