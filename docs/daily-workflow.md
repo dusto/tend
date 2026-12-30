@@ -98,8 +98,9 @@ daemon approval gate—**approval, not task association, gates mutations**.
   evicts the pending approval automatically and closes the float.
 - **Durable recovery:** Reconnecting Neovim or running `:TendApprove` always fetches
   the authoritative pending list from `tendd`.
-- **Approval float keymaps:** `a` approve · `d` deny · `n` / `p` cycle pending
-  approvals · `q` hide float (keeps approval pending).
+- **Approval float keymaps:** `a` approve · `d` deny · `A` / `D` always allow / always
+  deny (only when the agent offers them; the agent keeps the standing rule) · `n` / `p`
+  cycle pending approvals · `q` hide float (keeps approval pending).
 
 ### Outside-worktree consent boundary
 
