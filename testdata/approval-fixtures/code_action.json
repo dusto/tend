@@ -1,0 +1,34 @@
+{
+  "approvals": [
+    {
+      "approval_id": "ap-code-action",
+      "session_id": "ses-0123456789",
+      "kind": "code_action",
+      "display": {
+        "title": "Apply code action: Extract function",
+        "subtitle": "refactor auth · code action · /repo",
+        "context": "I'll update foo.go and run the tests.",
+        "body": [
+          "file: src/foo.go"
+        ],
+        "choices": [
+          {
+            "kind": "allow_once",
+            "label": "Approve"
+          },
+          {
+            "kind": "reject_once",
+            "label": "Deny"
+          }
+        ]
+      },
+      "detail": {
+        "kind": "code_action",
+        "code_action": {
+          "title": "Extract function",
+          "uri": "file:///repo/src/foo.go"
+        }
+      }
+    }
+  ]
+}

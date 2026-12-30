@@ -9,6 +9,9 @@
     },
     "reason": {
       "type": "string"
+    },
+    "choice": {
+      "type": "string"
     }
   },
   "additionalProperties": false,

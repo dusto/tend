@@ -21,6 +21,14 @@ tend roster    [-w <workspace>] [--once]       # live list of agent sessions
 tend chat      [-w <workspace>] [-s <id>] [-p <provider>]  # line-based chat stream & prompt
 ```
 
+In `tend approvals`:
+- `a` / `d` approve or deny the selected approval once.
+- `A` / `D` answer "always allow" / "always deny". These keys appear only when the agent
+  offers those options. The agent keeps the standing rule, so manage or revoke it in the
+  agent's own settings (tend stores none).
+- A failed answer shows in a red banner until the next key press.
+- An approval stays listed until `tendd` reports it resolved.
+
 Pass `--once` on `statusbar`, `approvals`, or `roster` to print a single plain snapshot
 and exit (scriptable; registers no surface with `tendd`).
 

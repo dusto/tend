@@ -1,0 +1,54 @@
+{
+  "approvals": [
+    {
+      "approval_id": "ap-agent-outside",
+      "session_id": "ses-0123456789",
+      "kind": "agent_tool",
+      "display": {
+        "title": "Write /etc/motd",
+        "subtitle": "refactor auth · edit · /repo",
+        "context": "I'll update foo.go and run the tests.",
+        "body": [
+          "content: hi",
+          "file_path: /etc/motd"
+        ],
+        "risk": [
+          "outside the worktree"
+        ],
+        "choices": [
+          {
+            "kind": "allow_once",
+            "label": "Yes"
+          },
+          {
+            "kind": "reject_once",
+            "label": "No"
+          }
+        ]
+      },
+      "detail": {
+        "kind": "agent_tool",
+        "agent_tool": {
+          "tool_call_id": "tc-5",
+          "title": "Write /etc/motd",
+          "tool_kind": "edit",
+          "raw_input": {
+            "content": "hi",
+            "file_path": "/etc/motd"
+          },
+          "options": [
+            {
+              "kind": "allow_once",
+              "label": "Yes"
+            },
+            {
+              "kind": "reject_once",
+              "label": "No"
+            }
+          ],
+          "outside_worktree": true
+        }
+      }
+    }
+  ]
+}

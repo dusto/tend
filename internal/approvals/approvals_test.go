@@ -312,6 +312,9 @@ func TestRequestReRaisesAfterEviction(t *testing.T) {
 	resumed := runningSession(t)
 	go func() { _, _ = g.Request(context.Background(), resumed, "file_edit", nil) }()
 	waitFor(t, func() bool { _, ok := g.Get("appr-2"); return ok })
+	// approval_requested is published just after the approval is registered;
+	// wait for it rather than racing the emit.
+	waitFor(t, func() bool { return store.HighWater("workspace:ws1") >= 3 })
 
 	if _, ok := g.Get("appr-1"); ok {
 		t.Error("the evicted approval must not linger")

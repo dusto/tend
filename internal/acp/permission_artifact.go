@@ -18,32 +18,55 @@ import (
 // (mirrors the files service); above it the content is omitted (Truncated set).
 const maxArtifactContent = 256 * 1024
 
+// plannedWrite is a native file write (Write/Edit/MultiEdit) resolved before its
+// approval: the target, the resulting content, and the diff against the file's
+// current content. The diff is shown on the approval and reused for the
+// artifact once the write is allowed.
+type plannedWrite struct {
+	path    string
+	content string
+	diff    string
+}
+
+// planWrite resolves a native tool's raw input into a plannedWrite. ok is false
+// for a non-write tool or an unreadable edit target; outside reports a write
+// whose file_path resolves outside the worktree (never planned, flagged as a
+// risk on the approval).
+func planWrite(rawInput json.RawMessage, worktreeRoot string) (w plannedWrite, ok, outside bool) {
+	path, newContent, ok := writeResult(rawInput, worktreeRoot)
+	if !ok {
+		var in struct {
+			FilePath string `json:"file_path"`
+		}
+		if json.Unmarshal(rawInput, &in) == nil && in.FilePath != "" {
+			_, inside := resolveInWorktree(in.FilePath, worktreeRoot)
+			outside = !inside && worktreeRoot != ""
+		}
+		return plannedWrite{}, false, outside
+	}
+	// The current (pre-write) content for the diff; empty for a new file.
+	old, _ := os.ReadFile(path)
+	return plannedWrite{path: path, content: newContent, diff: diff.Unified(string(old), newContent)}, true, false
+}
+
 // emitArtifact publishes an artifact_written record for an approved NATIVE
 // file-write tool — Claude's own Write/Edit/MultiEdit — so a client renders the
 // result inline exactly as it does for a tend editor-tool write, even though the
-// agent performs this write itself. Best-effort: an unrecognised tool, a path
-// outside the worktree, or a read/publish error is silently skipped and never
-// affects the turn.
-func (r *PermissionRouter) emitArtifact(sess *session.Session, toolCallID string, rawInput json.RawMessage) {
-	if r.emit == nil || len(rawInput) == 0 {
+// agent performs this write itself. Best-effort: a publish error is logged and
+// never affects the turn.
+func (r *PermissionRouter) emitArtifact(sess *session.Session, toolCallID string, w plannedWrite) {
+	if r.emit == nil {
 		return
 	}
-	path, newContent, ok := writeResult(rawInput, sess.WorktreeRoot)
-	if !ok {
-		return
-	}
-	// Read the current (pre-write) content for the diff; empty for a new file.
-	old, _ := os.ReadFile(path)
-
 	art := api.ArtifactWritten{
 		SessionID: sess.ID,
-		URI:       "file://" + path,
-		Diff:      diff.Unified(string(old), newContent),
+		URI:       "file://" + w.path,
+		Diff:      w.diff,
 	}
-	if len(newContent) > maxArtifactContent {
+	if len(w.content) > maxArtifactContent {
 		art.Truncated = true
 	} else {
-		art.Content = newContent
+		art.Content = w.content
 	}
 	payload, err := json.Marshal(art)
 	if err != nil {

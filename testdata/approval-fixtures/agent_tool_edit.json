@@ -1,0 +1,66 @@
+{
+  "approvals": [
+    {
+      "approval_id": "ap-agent-edit",
+      "session_id": "ses-0123456789",
+      "kind": "agent_tool",
+      "display": {
+        "title": "Edit src/foo.go",
+        "subtitle": "refactor auth · edit · /repo",
+        "context": "I'll update foo.go and run the tests.",
+        "diff": "--- a/src/foo.go\n+++ b/src/foo.go\n@@ -1,3 +1,3 @@\n package foo\n \n-func A() {}\n+func A() int { return 1 }",
+        "choices": [
+          {
+            "kind": "allow_once",
+            "label": "Allow"
+          },
+          {
+            "kind": "allow_always",
+            "label": "Always allow Bash(go test:*)"
+          },
+          {
+            "kind": "reject_once",
+            "label": "Reject"
+          },
+          {
+            "kind": "reject_always",
+            "label": "Always reject"
+          }
+        ]
+      },
+      "detail": {
+        "kind": "agent_tool",
+        "agent_tool": {
+          "tool_call_id": "tc-2",
+          "title": "Edit src/foo.go",
+          "tool_kind": "edit",
+          "raw_input": {
+            "file_path": "/repo/src/foo.go",
+            "new_string": "func A() int { return 1 }",
+            "old_string": "func A() {}"
+          },
+          "options": [
+            {
+              "kind": "allow_always",
+              "label": "Always allow Bash(go test:*)"
+            },
+            {
+              "kind": "allow_once",
+              "label": "Allow"
+            },
+            {
+              "kind": "reject_once",
+              "label": "Reject"
+            },
+            {
+              "kind": "reject_always",
+              "label": "Always reject"
+            }
+          ],
+          "path": "/repo/src/foo.go",
+          "diff": "@@ -1,3 +1,3 @@\n package foo\n \n-func A() {}\n+func A() int { return 1 }\n"
+        }
+      }
+    }
+  ]
+}

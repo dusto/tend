@@ -1,6 +1,65 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "ApprovalChoice": {
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "kind",
+        "label"
+      ]
+    },
+    "ApprovalDisplay": {
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "context": {
+          "type": "string"
+        },
+        "diff": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "body": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "risk": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "choices": {
+          "items": {
+            "$ref": "#/$defs/ApprovalChoice"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "title",
+        "choices"
+      ]
+    },
     "ApprovalSummary": {
       "properties": {
         "approval_id": {
@@ -16,6 +75,9 @@
           "type": "string",
           "format": "date-time"
         },
+        "display": {
+          "$ref": "#/$defs/ApprovalDisplay"
+        },
         "detail": true
       },
       "additionalProperties": false,
@@ -23,7 +85,8 @@
       "required": [
         "approval_id",
         "session_id",
-        "kind"
+        "kind",
+        "display"
       ]
     }
   },

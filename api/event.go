@@ -318,6 +318,9 @@ type ApprovalResolved struct {
 	Approved   bool       `json:"approved"`
 	Reason     string     `json:"reason,omitempty"`
 	Responder  ClientID   `json:"responder,omitempty"`
+	// Choice is how it was answered (Choice*); empty on eviction. An "always"
+	// choice means the agent now holds a standing rule (G-0014 R4).
+	Choice string `json:"choice,omitempty"`
 }
 
 // AgentError signals that a session's turn failed.

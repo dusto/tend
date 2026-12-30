@@ -295,3 +295,48 @@ func TestACPPermissionParallelToolCalls(t *testing.T) {
 		t.Fatal("turn did not end")
 	}
 }
+
+// TestACPPermissionAllowAlways: approval.list shows the agent's offered choices
+// in display, a respond choosing allow_always answers the agent with exactly
+// that option, and approval_resolved records the choice (G-0014 R1-R4).
+func TestACPPermissionAllowAlways(t *testing.T) {
+	c := dial(t, fakeDaemon(t))
+	mustCall(t, c, "daemon.hello", api.HelloParams{}, &api.HelloResult{})
+	mustCall(t, c, "client.register", api.ClientRegisterParams{ClientID: "ed", Role: api.RoleEditor, PromptCapable: true}, &api.ClientRegisterResult{})
+	var started api.AgentStartResult
+	mustCall(t, c, "agent.start", api.AgentStartParams{ProviderID: "codex", WorkspaceID: "ws1", WorktreeRoot: t.TempDir()}, &started)
+	mustCall(t, c, "events.subscribe", api.EventsSubscribeParams{StreamID: started.StreamID}, &api.EventsSubscribeResult{})
+	wsStream := api.WorkspaceStream("ws1")
+	mustCall(t, c, "events.subscribe", api.EventsSubscribeParams{StreamID: wsStream}, &api.EventsSubscribeResult{})
+
+	go func() {
+		var res api.AgentPromptResult
+		cx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = c.Call(cx, "agent.prompt", api.AgentPromptParams{SessionID: started.SessionID, Text: "reqperm"}, &res)
+	}()
+	requested := waitApproval(t, c, wsStream, 5*time.Second)
+
+	var list api.ApprovalListResult
+	mustCall(t, c, "approval.list", api.ApprovalListParams{SessionID: started.SessionID}, &list)
+	if len(list.Approvals) != 1 {
+		t.Fatalf("approval.list = %+v", list.Approvals)
+	}
+	disp := list.Approvals[0].Display
+	if disp.Title != "Write file" || len(disp.Choices) != 3 || disp.Choices[1] != (api.ApprovalChoice{Kind: api.ChoiceAllowAlways, Label: "Allow always"}) {
+		t.Fatalf("display = %+v", disp)
+	}
+
+	// An un-offered choice is refused and the approval stays answerable.
+	if err := c.Call(context.Background(), "approval.respond", api.ApprovalRespondParams{ApprovalID: requested.ApprovalID, Choice: api.ChoiceRejectAlways}, &api.ApprovalRespondResult{}); err == nil {
+		t.Fatal("reject_always was not offered; respond should fail")
+	}
+	mustCall(t, c, "approval.respond", api.ApprovalRespondParams{ApprovalID: requested.ApprovalID, Approved: true, Choice: api.ChoiceAllowAlways}, &api.ApprovalRespondResult{})
+
+	if r := waitResolved(t, c, wsStream, requested.ApprovalID, 5*time.Second); r.Choice != api.ChoiceAllowAlways || r.Responder != "ed" {
+		t.Errorf("approval_resolved = %+v", r)
+	}
+	if !waitMessageContains(t, c, started.StreamID, "PERM:selected:allow_always", 5*time.Second) {
+		t.Fatalf("agent did not receive allow_always; got %q", messagesText(c, started.StreamID))
+	}
+}

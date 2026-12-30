@@ -29,11 +29,15 @@ type Responder interface {
 // caller.
 type SelfFunc func() (Responder, bool)
 
+// LastLineFunc returns a session's most recent agent message line ("" if none),
+// shown as an approval's display context.
+type LastLineFunc func(api.SessionID) string
+
 // RegisterResponder installs approval.list and approval.respond on m. Listing is
 // open to any client (read-only clients may review prompts); responding is gated
-// on the caller being a prompt-capable registered client.
-func RegisterResponder(m *dispatch.Mux, gate *Gate, self SelfFunc) error {
-	h := &responder{gate: gate, self: self}
+// on the caller being a prompt-capable registered client. lastLine may be nil.
+func RegisterResponder(m *dispatch.Mux, gate *Gate, self SelfFunc, lastLine LastLineFunc) error {
+	h := &responder{gate: gate, self: self, lastLine: lastLine}
 	if err := dispatch.Handle(m, MethodList, h.list); err != nil {
 		return err
 	}
@@ -41,8 +45,9 @@ func RegisterResponder(m *dispatch.Mux, gate *Gate, self SelfFunc) error {
 }
 
 type responder struct {
-	gate *Gate
-	self SelfFunc
+	gate     *Gate
+	self     SelfFunc
+	lastLine LastLineFunc
 }
 
 func (h *responder) list(_ context.Context, p api.ApprovalListParams) (api.ApprovalListResult, error) {
@@ -52,10 +57,15 @@ func (h *responder) list(_ context.Context, p api.ApprovalListParams) (api.Appro
 		if p.SessionID != "" && x.SessionID != p.SessionID {
 			continue
 		}
+		var line string
+		if h.lastLine != nil {
+			line = h.lastLine(x.SessionID)
+		}
 		out = append(out, api.ApprovalSummary{
 			ApprovalID: x.ID,
 			SessionID:  x.SessionID,
 			Kind:       x.Kind,
+			Display:    BuildDisplay(x, line),
 			Detail:     x.Detail,
 		})
 	}
@@ -71,9 +81,9 @@ func (h *responder) respond(_ context.Context, p api.ApprovalRespondParams) (api
 	// Every respond is logged, success or not, so a decision that "didn't take
 	// effect" can be traced from the daemon log alone (G-0015 R3).
 	if err != nil {
-		slog.Info("approvals: respond", "client", client, "approval", p.ApprovalID, "approved", p.Approved, "result", "error", "err", err)
+		slog.Info("approvals: respond", "client", client, "approval", p.ApprovalID, "approved", p.Approved, "choice", p.Choice, "result", "error", "err", err)
 	} else {
-		slog.Info("approvals: respond", "client", client, "approval", p.ApprovalID, "approved", p.Approved, "result", "ok")
+		slog.Info("approvals: respond", "client", client, "approval", p.ApprovalID, "approved", p.Approved, "choice", p.Choice, "result", "ok")
 	}
 	return res, err
 }
@@ -83,7 +93,15 @@ func (h *responder) resolve(p api.ApprovalRespondParams) (api.ApprovalRespondRes
 	if !ok || !who.CanRespondToPrompts() {
 		return api.ApprovalRespondResult{}, &rpc.Error{Code: api.ErrNotPromptCapable, Message: "approvals: client is not prompt-capable"}
 	}
-	err := h.gate.Resolve(p.ApprovalID, Decision{Approved: p.Approved, Reason: p.Reason, Responder: who.ClientID()})
+	pend, ok := h.gate.Get(p.ApprovalID)
+	if !ok {
+		return api.ApprovalRespondResult{}, &rpc.Error{Code: rpc.CodeInvalidParams, Message: ErrUnknownApproval.Error()}
+	}
+	choice, err := ResolveChoice(p.Approved, p.Choice, Choices(pend.Kind, pend.Detail))
+	if err != nil {
+		return api.ApprovalRespondResult{}, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "approvals: " + err.Error()}
+	}
+	err = h.gate.Resolve(p.ApprovalID, Decision{Approved: p.Approved, Reason: p.Reason, Responder: who.ClientID(), Choice: choice})
 	switch {
 	case err == nil:
 		return api.ApprovalRespondResult{}, nil
