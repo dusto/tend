@@ -1,0 +1,38 @@
+{
+  "approvals": [
+    {
+      "approval_id": "ap-file-edit",
+      "session_id": "ses-0123456789",
+      "kind": "file_edit",
+      "display": {
+        "title": "Edit src/foo.go",
+        "subtitle": "refactor auth · file edit · /repo",
+        "context": "I'll update foo.go and run the tests.",
+        "diff": "--- a/src/foo.go\n+++ b/src/foo.go\n@@ -1,3 +1,3 @@\n package foo\n \n-func A() {}\n+func A() int { return 1 }",
+        "choices": [
+          {
+            "kind": "allow_once",
+            "label": "Approve"
+          },
+          {
+            "kind": "reject_once",
+            "label": "Deny"
+          }
+        ]
+      },
+      "detail": {
+        "kind": "file_edit",
+        "file_edit": {
+          "change_set_id": "cs-1",
+          "targets": [
+            {
+              "uri": "file:///repo/src/foo.go",
+              "base": {},
+              "diff": "@@ -1,3 +1,3 @@\n package foo\n \n-func A() {}\n+func A() int { return 1 }\n"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

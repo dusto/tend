@@ -15,6 +15,9 @@
     },
     "responder": {
       "type": "string"
+    },
+    "choice": {
+      "type": "string"
     }
   },
   "additionalProperties": false,

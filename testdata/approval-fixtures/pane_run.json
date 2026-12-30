@@ -1,0 +1,40 @@
+{
+  "approvals": [
+    {
+      "approval_id": "ap-pane-run",
+      "session_id": "ses-0123456789",
+      "kind": "pane_run",
+      "display": {
+        "title": "Run: make test",
+        "subtitle": "refactor auth · pane run · /repo",
+        "context": "I'll update foo.go and run the tests.",
+        "command": "make test",
+        "body": [
+          "pane: pn-1",
+          "env: GOFLAGS=-race"
+        ],
+        "choices": [
+          {
+            "kind": "allow_once",
+            "label": "Approve"
+          },
+          {
+            "kind": "reject_once",
+            "label": "Deny"
+          }
+        ]
+      },
+      "detail": {
+        "kind": "pane_run",
+        "pane_run": {
+          "pane_id": "pn-1",
+          "command": "make test",
+          "cwd": "/repo",
+          "env": [
+            "GOFLAGS=-race"
+          ]
+        }
+      }
+    }
+  ]
+}

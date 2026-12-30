@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/dusto/tend/api"
@@ -327,5 +328,74 @@ func TestApprovedFallsBackToAllowAlwaysWhenNoOnce(t *testing.T) {
 	}
 	if got := decode(t, resp); got.Outcome != "selected" || got.OptionID != "allow_always" {
 		t.Errorf("want fallback to allow_always, got %+v", got)
+	}
+}
+
+// The resolved choice selects exactly that ACP option kind (G-0014 R3).
+func TestChoiceSelectsExactOption(t *testing.T) {
+	opts := []map[string]string{
+		{"kind": "allow_once", "name": "Allow", "optionId": "o-allow"},
+		{"kind": "allow_always", "name": "Always allow Bash(go test:*)", "optionId": "o-always"},
+		{"kind": "reject_once", "name": "Reject", "optionId": "o-reject"},
+		{"kind": "reject_always", "name": "Always reject", "optionId": "o-never"},
+	}
+	for _, tc := range []struct {
+		outcome approvals.Outcome
+		want    string
+	}{
+		{approvals.Outcome{Approved: true, Choice: api.ChoiceAllowOnce}, "o-allow"},
+		{approvals.Outcome{Approved: true, Choice: api.ChoiceAllowAlways}, "o-always"},
+		{approvals.Outcome{Approved: false, Choice: api.ChoiceRejectOnce}, "o-reject"},
+		{approvals.Outcome{Approved: false, Choice: api.ChoiceRejectAlways}, "o-never"},
+		{approvals.Outcome{Approved: true}, "o-allow"},
+		{approvals.Outcome{Approved: false}, "o-reject"},
+	} {
+		t.Run(tc.outcome.Choice+"/"+tc.want, func(t *testing.T) {
+			gate := &fakeApprover{outcome: tc.outcome}
+			r := newRouter(gate, fakeLookup{sess: &session.Session{ID: "s1"}, ok: true}, &recordingNext{})
+			params := permParams("s1")
+			params["options"] = opts
+			resp, err := r.Handle(context.Background(), permReq(t, params))
+			if err != nil {
+				t.Fatalf("Handle: %v", err)
+			}
+			if got := decode(t, resp); got.Outcome != "selected" || got.OptionID != tc.want {
+				t.Errorf("got %+v, want selected %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// The approval carries the agent's offered options as choices, and a native
+// Write inside the worktree is diffed before the approval is raised.
+func TestApprovalDetailCarriesOptionsAndDiff(t *testing.T) {
+	root := t.TempDir()
+	gate := &fakeApprover{outcome: approvals.Outcome{Approved: false}}
+	r := newRouter(gate, fakeLookup{sess: &session.Session{ID: "s1", WorktreeRoot: root}, ok: true}, &recordingNext{})
+	params := permParams("s1")
+	params["toolCall"].(map[string]any)["rawInput"] = map[string]any{"file_path": "foo.go", "content": "package foo\n"}
+	if _, err := r.Handle(context.Background(), permReq(t, params)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	var d api.ApprovalDetail
+	if err := json.Unmarshal(gate.detail, &d); err != nil || d.AgentTool == nil {
+		t.Fatalf("detail = %s (%v)", gate.detail, err)
+	}
+	if len(d.AgentTool.Options) != 3 || d.AgentTool.Options[0] != (api.ApprovalChoice{Kind: "allow_always", Label: "Allow always"}) {
+		t.Errorf("options = %+v", d.AgentTool.Options)
+	}
+	if !strings.HasSuffix(d.AgentTool.Path, "foo.go") || !strings.Contains(d.AgentTool.Diff, "+package foo") {
+		t.Errorf("path=%q diff=%q", d.AgentTool.Path, d.AgentTool.Diff)
+	}
+
+	// A write outside the worktree is flagged, not diffed.
+	params["toolCall"].(map[string]any)["rawInput"] = map[string]any{"file_path": "/etc/passwd", "content": "x"}
+	if _, err := r.Handle(context.Background(), permReq(t, params)); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	d = api.ApprovalDetail{}
+	_ = json.Unmarshal(gate.detail, &d)
+	if !d.AgentTool.OutsideWorktree || d.AgentTool.Diff != "" {
+		t.Errorf("outside write: %+v", d.AgentTool)
 	}
 }

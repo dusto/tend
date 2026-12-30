@@ -1,0 +1,66 @@
+{
+  "approvals": [
+    {
+      "approval_id": "ap-agent-bash",
+      "session_id": "ses-0123456789",
+      "kind": "agent_tool",
+      "display": {
+        "title": "Run: go test ./...",
+        "subtitle": "refactor auth · execute · /repo",
+        "context": "I'll update foo.go and run the tests.",
+        "command": "go test ./...",
+        "body": [
+          "Run the unit tests"
+        ],
+        "choices": [
+          {
+            "kind": "allow_once",
+            "label": "Allow"
+          },
+          {
+            "kind": "allow_always",
+            "label": "Always allow Bash(go test:*)"
+          },
+          {
+            "kind": "reject_once",
+            "label": "Reject"
+          },
+          {
+            "kind": "reject_always",
+            "label": "Always reject"
+          }
+        ]
+      },
+      "detail": {
+        "kind": "agent_tool",
+        "agent_tool": {
+          "tool_call_id": "tc-3",
+          "title": "`go test ./...`",
+          "tool_kind": "execute",
+          "raw_input": {
+            "command": "go test ./...",
+            "description": "Run the unit tests"
+          },
+          "options": [
+            {
+              "kind": "allow_always",
+              "label": "Always allow Bash(go test:*)"
+            },
+            {
+              "kind": "allow_once",
+              "label": "Allow"
+            },
+            {
+              "kind": "reject_once",
+              "label": "Reject"
+            },
+            {
+              "kind": "reject_always",
+              "label": "Always reject"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

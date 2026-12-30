@@ -1,0 +1,50 @@
+{
+  "approvals": [
+    {
+      "approval_id": "ap-agent-read",
+      "session_id": "ses-0123456789",
+      "kind": "agent_tool",
+      "display": {
+        "title": "Read README.md",
+        "subtitle": "refactor auth · read · /repo",
+        "context": "I'll update foo.go and run the tests.",
+        "body": [
+          "file_path: /repo/README.md",
+          "limit: 50"
+        ],
+        "choices": [
+          {
+            "kind": "allow_once",
+            "label": "Yes"
+          },
+          {
+            "kind": "reject_once",
+            "label": "No"
+          }
+        ]
+      },
+      "detail": {
+        "kind": "agent_tool",
+        "agent_tool": {
+          "tool_call_id": "tc-4",
+          "title": "Read README.md",
+          "tool_kind": "read",
+          "raw_input": {
+            "file_path": "/repo/README.md",
+            "limit": 50
+          },
+          "options": [
+            {
+              "kind": "allow_once",
+              "label": "Yes"
+            },
+            {
+              "kind": "reject_once",
+              "label": "No"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -140,15 +140,24 @@ func (r *PermissionRouter) handlePermission(ctx context.Context, req *rpc.Reques
 		return cancelled(), nil
 	}
 
-	detail, _ := json.Marshal(api.ApprovalDetail{
-		Kind: api.ApprovalAgentTool,
-		AgentTool: &api.AgentToolApproval{
-			ToolCallID: p.ToolCall.ToolCallID,
-			Title:      p.ToolCall.Title,
-			ToolKind:   p.ToolCall.Kind,
-			RawInput:   p.ToolCall.RawInput,
-		},
-	})
+	tool := &api.AgentToolApproval{
+		ToolCallID: p.ToolCall.ToolCallID,
+		Title:      p.ToolCall.Title,
+		ToolKind:   p.ToolCall.Kind,
+		RawInput:   p.ToolCall.RawInput,
+	}
+	// The agent's offered options become the approval's choices (G-0014 R1).
+	for _, o := range p.Options {
+		tool.Options = append(tool.Options, api.ApprovalChoice{Kind: o.Kind, Label: o.Name})
+	}
+	// A native file write is diffed now, so the approval shows the change
+	// (G-0013); the same plan backs the artifact if the write is allowed.
+	write, isWrite, outside := planWrite(p.ToolCall.RawInput, sess.WorktreeRoot)
+	if isWrite {
+		tool.Path, tool.Diff = write.path, write.diff
+	}
+	tool.OutsideWorktree = outside
+	detail, _ := json.Marshal(api.ApprovalDetail{Kind: api.ApprovalAgentTool, AgentTool: tool})
 
 	// Gate on the turn's context, not the long-lived provider connection: an
 	// agent.cancel/stop (or the turn ending) then evicts this pending approval,
@@ -171,7 +180,7 @@ func (r *PermissionRouter) handlePermission(ctx context.Context, req *rpc.Reques
 	}
 
 	if outcome.Approved {
-		id, ok := pickOption(p.Options, "allow")
+		id, ok := pickOption(p.Options, outcome.Choice, "allow")
 		if !ok {
 			// The agent offered no allow option we recognise; safest is to abort — and
 			// since the tool will NOT run, do not record an artifact for it.
@@ -181,20 +190,32 @@ func (r *PermissionRouter) handlePermission(ctx context.Context, req *rpc.Reques
 		// Only now that we are actually allowing the call: the agent will perform the
 		// write directly, so record it as an artifact (new content + diff) for the UI,
 		// the same as tend's own editor-tool writes.
-		r.emitArtifact(sess, p.ToolCall.ToolCallID, p.ToolCall.RawInput)
+		if isWrite {
+			r.emitArtifact(sess, p.ToolCall.ToolCallID, write)
+		}
 		return selected(id), nil
 	}
-	if id, ok := pickOption(p.Options, "reject"); ok {
+	if id, ok := pickOption(p.Options, outcome.Choice, "reject"); ok {
 		return selected(id), nil
 	}
 	// No explicit reject option: a cancellation denies the tool just the same.
 	return cancelled(), nil
 }
 
-// pickOption chooses the option to answer with for a decision. prefix is "allow"
-// or "reject"; it prefers the "_once" variant (approve/deny just this call, not a
-// standing mode change) and otherwise takes the first option of that class.
-func pickOption(options []permissionOption, prefix string) (string, bool) {
+// pickOption chooses the option to answer with for a decision. choice, when set,
+// is the exact kind the user chose (validated as offered by approval.respond,
+// G-0014 R3). Otherwise prefix ("allow" or "reject") picks the "_once" variant
+// (approve/deny just this call, not a standing rule) or else the first option
+// of that class.
+func pickOption(options []permissionOption, choice, prefix string) (string, bool) {
+	if choice != "" {
+		for _, o := range options {
+			if o.Kind == choice {
+				return o.OptionID, true
+			}
+		}
+		return "", false
+	}
 	once := prefix + "_once"
 	var fallback string
 	haveFallback := false

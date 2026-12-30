@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -164,9 +163,13 @@ func (a *Approvals) Key(ctx context.Context, c Caller, k Key) bool {
 	case "e":
 		a.Expanded = !a.Expanded
 	case "a":
-		a.decide(ctx, c, true)
+		a.decide(ctx, c, true, "")
 	case "d":
-		a.decide(ctx, c, false)
+		a.decide(ctx, c, false, "")
+	case "A":
+		a.decide(ctx, c, true, api.ChoiceAllowAlways)
+	case "D":
+		a.decide(ctx, c, false, api.ChoiceRejectAlways)
 	}
 	return false
 }
@@ -190,19 +193,28 @@ func (a *Approvals) syncScroll() {
 	}
 }
 
-func (a *Approvals) decide(ctx context.Context, c Caller, approved bool) {
+// decide answers the selected approval. choice "" is the plain once answer;
+// an "always" choice is sent only when the approval offers it (G-0014 R2).
+func (a *Approvals) decide(ctx context.Context, c Caller, approved bool, choice string) {
 	cur, ok := a.Selected()
 	if !ok {
 		a.Notice = "nothing to decide"
 		return
 	}
-	params := api.ApprovalRespondParams{ApprovalID: cur.ApprovalID, Approved: approved}
+	if choice != "" && !offers(cur, choice) {
+		a.Notice = strings.ReplaceAll(choice, "_", " ") + " is not offered for this approval"
+		return
+	}
+	params := api.ApprovalRespondParams{ApprovalID: cur.ApprovalID, Approved: approved, Choice: choice}
 	if !approved {
 		params.Reason = "denied from tend approvals"
 	}
 	verb := "approved"
 	if !approved {
 		verb = "denied"
+	}
+	if choice != "" {
+		verb = "always " + verb
 	}
 	if err := c.Call(ctx, "approval.respond", params, &api.ApprovalRespondResult{}); err != nil {
 		a.Failure = fmt.Sprintf("✗ %s failed for %s: %v", verb, cur.ApprovalID, err)
@@ -282,7 +294,7 @@ func (a *Approvals) View(w, h int, st Style) string {
 		status = st.Bold(st.Red(st.Reverse(fit(cleanLine(a.Failure), w))))
 	}
 	out = append(out, status,
-		st.Dim(fit("[a]pprove [d]eny [j/k] select [J/K PgUp/PgDn] scroll [e]xpand [q]uit", w)))
+		st.Dim(fit(a.keyHint(), w)))
 	return strings.Join(out, "\n")
 }
 
@@ -307,8 +319,8 @@ func marker(selected bool) string {
 // detailLine is one wrapped screen row of an approval's detail; add/del tint
 // unified-diff lines (every wrapped row of a logical line keeps its tint).
 type detailLine struct {
-	text     string
-	add, del bool
+	text           string
+	add, del, risk bool
 }
 
 // detailLines hard-wraps each body line to w columns (w <= 0: no wrapping), so a
@@ -320,14 +332,15 @@ func detailLines(body []string, w int) []detailLine {
 		l = strings.ReplaceAll(l, "\t", "    ")
 		add := strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++")
 		del := strings.HasPrefix(l, "-") && !strings.HasPrefix(l, "---")
+		risk := strings.HasPrefix(l, riskPrefix)
 		r := []rune(l)
 		if w <= 0 || len(r) <= w {
-			out = append(out, detailLine{string(r), add, del})
+			out = append(out, detailLine{string(r), add, del, risk})
 			continue
 		}
 		for len(r) > 0 {
 			n := min(w, len(r))
-			out = append(out, detailLine{string(r[:n]), add, del})
+			out = append(out, detailLine{string(r[:n]), add, del, risk})
 			r = r[n:]
 		}
 	}
@@ -339,6 +352,8 @@ func renderDetail(lines []detailLine, st Style) []string {
 	out := make([]string, len(lines))
 	for i, l := range lines {
 		switch {
+		case l.risk:
+			out[i] = st.Bold(st.Red(l.text))
 		case l.add:
 			out[i] = st.Green(l.text)
 		case l.del:
@@ -351,75 +366,57 @@ func renderDetail(lines []detailLine, st Style) []string {
 }
 
 // describeApproval returns a one-line summary and the detail body lines for an
-// approval, decoded from its kind-specific detail. Both are sanitized for the
-// terminal and the body is split into single lines.
+// approval, from its daemon-built display only (G-0013 R2). Both are sanitized
+// for the terminal and the body is split into single lines.
 func describeApproval(a api.ApprovalSummary) (summary string, body []string) {
-	summary, raw := rawApproval(a)
+	d := a.Display
+	summary = d.Title
 	if summary == "" {
 		summary = a.Kind
 	}
 	summary = cleanLine(firstLine(summary))
+	var raw []string
+	if d.Subtitle != "" {
+		raw = append(raw, d.Subtitle)
+	}
+	if d.Context != "" {
+		raw = append(raw, "“"+d.Context+"”")
+	}
+	for _, r := range d.Risk {
+		raw = append(raw, riskPrefix+r)
+	}
+	raw = append(raw, d.Body...)
+	if d.Command != "" {
+		raw = append(raw, "$ "+d.Command)
+	}
+	if d.Diff != "" {
+		raw = append(raw, d.Diff)
+	}
 	if len(raw) == 0 {
 		return summary, nil
 	}
 	return summary, strings.Split(SanitizeTerminal(strings.Join(raw, "\n")), "\n")
 }
 
-func rawApproval(a api.ApprovalSummary) (summary string, body []string) {
-	var d api.ApprovalDetail
-	if err := json.Unmarshal(a.Detail, &d); err != nil || d.Kind == "" {
-		return a.Kind, []string{string(a.Detail)}
-	}
-	switch {
-	case d.FileEdit != nil:
-		for _, t := range d.FileEdit.Targets {
-			if summary != "" {
-				summary += ", "
-			}
-			summary += t.URI
-			body = append(body, "file: "+t.URI)
-			if t.Diff != "" {
-				body = append(body, strings.TrimRight(t.Diff, "\n"))
-			}
+// riskPrefix marks a display risk line; it renders red.
+const riskPrefix = "⚠ "
+
+// offers reports whether the approval lists choice kind among its choices.
+func offers(a api.ApprovalSummary, kind string) bool {
+	return slices.ContainsFunc(a.Display.Choices, func(c api.ApprovalChoice) bool { return c.Kind == kind })
+}
+
+// keyHint is the footer key legend; the always keys appear only when the
+// selected approval offers them.
+func (a *Approvals) keyHint() string {
+	hint := "[a]pprove [d]eny "
+	if cur, ok := a.Selected(); ok {
+		if offers(cur, api.ChoiceAllowAlways) {
+			hint += "[A]lways allow "
 		}
-	case d.PaneRun != nil:
-		pane := string(d.PaneRun.PaneID)
-		summary = "$ " + firstLine(d.PaneRun.Command)
-		if pane != "" {
-			summary = "[pane " + pane + "] " + summary
-		} else {
-			pane = "(unspecified)"
-		}
-		body = []string{"pane: " + pane, "$ " + d.PaneRun.Command, "cwd: " + d.PaneRun.Cwd}
-		if len(d.PaneRun.Env) > 0 {
-			body = append(body, "env: "+strings.Join(d.PaneRun.Env, " "))
-		}
-	case d.PaneOpen != nil:
-		summary = "open pane " + d.PaneOpen.Cwd
-		body = []string{"open a pane", "cwd: " + d.PaneOpen.Cwd}
-	case d.CodeAction != nil:
-		summary = d.CodeAction.Title
-		body = []string{"code action: " + d.CodeAction.Title, "file: " + d.CodeAction.URI}
-	case d.FilesystemAccess != nil:
-		f := d.FilesystemAccess
-		summary = f.Mode + " " + f.ResolvedPath
-		body = []string{"mode: " + f.Mode, "requested: " + f.RequestedURI, "resolved: " + f.ResolvedPath}
-		if f.Tool != "" {
-			body = append(body, "tool: "+f.Tool)
-		}
-	case d.AgentTool != nil:
-		t := d.AgentTool
-		summary = t.Title
-		body = []string{t.Title}
-		if t.ToolKind != "" {
-			body[0] += " (" + t.ToolKind + ")"
-		}
-		if len(t.RawInput) > 0 {
-			var buf bytes.Buffer
-			if json.Indent(&buf, t.RawInput, "", "  ") == nil {
-				body = append(body, buf.String())
-			}
+		if offers(cur, api.ChoiceRejectAlways) {
+			hint += "[D] always deny "
 		}
 	}
-	return summary, body
+	return hint + "[j/k] select [J/K PgUp/PgDn] scroll [e]xpand [q]uit"
 }

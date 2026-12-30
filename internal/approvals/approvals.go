@@ -35,10 +35,14 @@ var ErrUnknownApproval = errors.New("approvals: unknown or already-resolved appr
 
 // Decision resolves a pending approval. Responder is the answering client's id,
 // carried on approval_resolved so every surface can show who decided.
+//
+// Choice is the answer kind (api.Choice*), already validated against the
+// approval's offered choices; "" lets the caller pick its default.
 type Decision struct {
 	Approved  bool
 	Reason    string
 	Responder api.ClientID
+	Choice    string
 }
 
 // Outcome is what Request returns once an approval is resolved: the decision the
@@ -46,6 +50,7 @@ type Decision struct {
 type Outcome struct {
 	Approved bool
 	Reason   string
+	Choice   string
 }
 
 // Emitter publishes events. *events.Store satisfies it.
@@ -56,12 +61,17 @@ type Emitter interface {
 // Pending is a snapshot of an approval still awaiting a decision. Approvals have
 // no deadline: they persist until answered or their turn is cancelled (see the
 // no-TTL ADR), so Created is the only timestamp.
+//
+// Label and Root are the owning session's user-assigned label and worktree
+// root, for the daemon-built display.
 type Pending struct {
 	ID        api.ApprovalID
 	SessionID api.SessionID
 	Kind      string
 	Detail    json.RawMessage
 	Created   time.Time
+	Label     string
+	Root      string
 }
 
 type pending struct {
@@ -196,13 +206,14 @@ func (g *Gate) Resolve(id api.ApprovalID, d Decision) error {
 		return fmt.Errorf("approvals: resolve %s: %w", id, err)
 	}
 
-	out := Outcome{Approved: d.Approved, Reason: d.Reason}
+	out := Outcome{Approved: d.Approved, Reason: d.Reason, Choice: d.Choice}
 	g.emit2(api.WorkspaceStream(p.sess.WorkspaceID), "approval_resolved", api.ApprovalResolved{
 		SessionID:  p.sess.ID,
 		ApprovalID: id,
 		Approved:   d.Approved,
 		Reason:     d.Reason,
 		Responder:  d.Responder,
+		Choice:     d.Choice,
 	})
 	p.resolve <- out
 	return nil
@@ -293,6 +304,8 @@ func (p *pending) snapshot() Pending {
 		Kind:      p.kind,
 		Detail:    append(json.RawMessage(nil), p.detail...),
 		Created:   p.created,
+		Label:     p.sess.Label(),
+		Root:      p.sess.WorktreeRoot,
 	}
 }
 

@@ -38,8 +38,11 @@ const (
 	// set_status (the live multi-agent document coordinator; backs the doc_* MCP
 	// tools — additive); 0.32.0 added client.register's optional surfaces +
 	// workspace_id and the result's active_surfaces (which UI surfaces a client
-	// owns, so peers avoid duplicate presentation — additive).
-	PluginToDaemonVersion = "0.32.0"
+	// owns, so peers avoid duplicate presentation — additive); 0.33.0 added
+	// ApprovalSummary.display (the daemon-built approval presentation clients
+	// render, G-0013) and approval.respond's optional choice (allow/reject
+	// once/always, G-0014) — additive.
+	PluginToDaemonVersion = "0.33.0"
 	// 0.2.0 added editor.open + editor.diff; 0.3.0 added editor.diagnostics; 0.4.0
 	// added editor.symbols/definition/references/hover (LSP navigation reverse
 	// methods); 0.5.0 added editor.code_actions; 0.6.0 added editor.patch_buffer
@@ -90,7 +93,9 @@ const (
 	// workspace event (the set of UI surfaces owned by live clients changed) —
 	// additive, ignorable by a client that does not coordinate surfaces; 1.7.0
 	// added approval_resolved.responder (the client id that answered the approval,
-	// empty on eviction) — additive, ignorable by a client that does not show it.
+	// empty on eviction) — additive, ignorable by a client that does not show it;
+	// 1.8.0 added approval_resolved.choice (how it was answered, including the
+	// "always" kinds) — additive.
 	//
 	// This is a BREAKING (major) bump, not a minor one. Removing approvals from
 	// the session stream / prompt.raise silently strips live approval delivery
@@ -100,7 +105,7 @@ const (
 	// instead of losing prompts silently — the house rule is reject-at-handshake,
 	// not degrade-in-place. A client is compatible again once it subscribes to the
 	// workspace stream and pins daemon_to_client >= 1.0.0.
-	DaemonToClientVersion = "1.7.0"
+	DaemonToClientVersion = "1.8.0"
 )
 
 // Versions reports the contract version of each method set.

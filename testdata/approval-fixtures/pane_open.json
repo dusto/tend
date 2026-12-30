@@ -1,0 +1,31 @@
+{
+  "approvals": [
+    {
+      "approval_id": "ap-pane-open",
+      "session_id": "ses-0123456789",
+      "kind": "pane_open",
+      "display": {
+        "title": "Open a terminal pane",
+        "subtitle": "refactor auth · pane open · /repo/sub",
+        "context": "I'll update foo.go and run the tests.",
+        "choices": [
+          {
+            "kind": "allow_once",
+            "label": "Approve"
+          },
+          {
+            "kind": "reject_once",
+            "label": "Deny"
+          }
+        ]
+      },
+      "detail": {
+        "kind": "pane_open",
+        "pane_open": {
+          "workspace_id": "ws-1",
+          "cwd": "/repo/sub"
+        }
+      }
+    }
+  ]
+}

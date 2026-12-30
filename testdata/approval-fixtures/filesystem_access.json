@@ -1,0 +1,40 @@
+{
+  "approvals": [
+    {
+      "approval_id": "ap-fs-access",
+      "session_id": "ses-0123456789",
+      "kind": "filesystem_access",
+      "display": {
+        "title": "Read /etc/hosts",
+        "subtitle": "refactor auth · filesystem access · /repo",
+        "context": "I'll update foo.go and run the tests.",
+        "body": [
+          "requested: file:///repo/link.txt",
+          "tool: file.read"
+        ],
+        "risk": [
+          "outside the worktree"
+        ],
+        "choices": [
+          {
+            "kind": "allow_once",
+            "label": "Approve"
+          },
+          {
+            "kind": "reject_once",
+            "label": "Deny"
+          }
+        ]
+      },
+      "detail": {
+        "kind": "filesystem_access",
+        "filesystem_access": {
+          "requested_uri": "file:///repo/link.txt",
+          "resolved_path": "/etc/hosts",
+          "mode": "read",
+          "tool": "file.read"
+        }
+      }
+    }
+  ]
+}

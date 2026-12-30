@@ -587,7 +587,7 @@ func (s *Server) newMux() (*dispatch.Mux, func(), error) {
 			return self, true
 		}
 		return nil, false
-	}); err != nil {
+	}, s.lastAgentLine); err != nil {
 		return nil, nil, err
 	}
 	if s.validator != nil {
@@ -743,4 +743,23 @@ func (s *Server) connCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.conns)
+}
+
+// lastAgentTail bounds how many trailing session events are scanned for the
+// agent's last message line (an approval's display context).
+const lastAgentTail = 64
+
+// lastAgentLine returns the agent's most recent message line in session id.
+func (s *Server) lastAgentLine(id api.SessionID) string {
+	stream := api.SessionStream(id)
+	hw := s.store.HighWater(stream)
+	after := uint64(0)
+	if hw > lastAgentTail {
+		after = hw - lastAgentTail
+	}
+	evs, _, err := s.store.Read(stream, after, lastAgentTail)
+	if err != nil {
+		return ""
+	}
+	return approvals.LastAgentLine(evs)
 }

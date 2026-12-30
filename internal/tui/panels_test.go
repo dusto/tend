@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dusto/tend/api"
+	"github.com/dusto/tend/internal/approvals"
 )
 
 func sess(id, provider string, status api.SessionStatus) api.SessionInfo {
@@ -114,9 +115,13 @@ func TestStatusbarFetchScopesApprovals(t *testing.T) {
 	}
 }
 
+// approval builds a summary the way the daemon serves it: the console renders
+// only the display, built here by the daemon's own builder.
 func approval(id, session, kind string, detail api.ApprovalDetail, t *testing.T) api.ApprovalSummary {
 	detail.Kind = kind
-	return api.ApprovalSummary{ApprovalID: api.ApprovalID(id), SessionID: api.SessionID(session), Kind: kind, Detail: mustJSON(t, detail)}
+	raw := mustJSON(t, detail)
+	disp := approvals.BuildDisplay(approvals.Pending{ID: api.ApprovalID(id), SessionID: api.SessionID(session), Kind: kind, Detail: raw}, "")
+	return api.ApprovalSummary{ApprovalID: api.ApprovalID(id), SessionID: api.SessionID(session), Kind: kind, Display: disp, Detail: raw}
 }
 
 func TestApprovalsNavigationAndEvents(t *testing.T) {
@@ -262,7 +267,7 @@ func TestApprovalsView(t *testing.T) {
 	v := a.View(80, 14, Style{})
 	for _, want := range []string{
 		"Approvals (2 pending)", "● connected",
-		"▸ file_edit  session-12  file:///repo/main.go  expires in 1m", "  pane_run  s2  $ make test",
+		"▸ file_edit  session-12  Edit /repo/main.go  expires in 1m", "  pane_run  s2  Run: make test",
 		"── a1", "-old", "+new", "[a]pprove [d]eny",
 	} {
 		if !strings.Contains(v, want) {
@@ -279,13 +284,13 @@ func TestApprovalsView(t *testing.T) {
 	}
 
 	a.Move(1)
-	if v := a.View(80, 14, Style{}); !strings.Contains(v, "▸ pane_run") || !strings.Contains(v, "cwd: /repo") {
+	if v := a.View(80, 14, Style{}); !strings.Contains(v, "▸ pane_run") || !strings.Contains(v, "$ make test") {
 		t.Errorf("second selected:\n%s", v)
 	}
 
 	// h <= 0 (the --once form) lists every approval with its detail.
 	once := a.View(0, 0, Style{})
-	if !strings.Contains(once, "-old") || !strings.Contains(once, "cwd: /repo") || strings.Contains(once, "[a]pprove") {
+	if !strings.Contains(once, "-old") || !strings.Contains(once, "$ make test") || strings.Contains(once, "[a]pprove") {
 		t.Errorf("once view:\n%s", once)
 	}
 	if colored := a.View(0, 0, Style{Color: true}); !strings.Contains(colored, "\x1b[31m-old") {
@@ -300,9 +305,10 @@ func TestDescribeApproval(t *testing.T) {
 		summary     string
 		bodyContain string
 	}{
-		{"fs", approval("1", "s", api.ApprovalFilesystemAccess, api.ApprovalDetail{FilesystemAccess: &api.FilesystemAccessApproval{Mode: "read", RequestedURI: "file:///l", ResolvedPath: "/etc/hosts", Tool: "read_buffer"}}, t), "read /etc/hosts", "tool: read_buffer"},
-		{"tool", approval("1", "s", api.ApprovalAgentTool, api.ApprovalDetail{AgentTool: &api.AgentToolApproval{Title: "Bash", ToolKind: "execute", RawInput: []byte(`{"command":"ls"}`)}}, t), "Bash", `"command": "ls"`},
-		{"unparseable", api.ApprovalSummary{Kind: "weird", Detail: []byte("not json")}, "weird", "not json"},
+		{"fs", approval("1", "s", api.ApprovalFilesystemAccess, api.ApprovalDetail{FilesystemAccess: &api.FilesystemAccessApproval{Mode: "read", RequestedURI: "file:///l", ResolvedPath: "/etc/hosts", Tool: "read_buffer"}}, t), "Read /etc/hosts", riskPrefix + "outside the worktree"},
+		{"tool", approval("1", "s", api.ApprovalAgentTool, api.ApprovalDetail{AgentTool: &api.AgentToolApproval{Title: "Bash", ToolKind: "execute", RawInput: []byte(`{"command":"ls"}`)}}, t), "Run: ls", "$ ls"},
+		// Detail is never rendered (G-0013 R2): with no display, only the kind shows.
+		{"no display", api.ApprovalSummary{Kind: "weird", Detail: []byte(`{"secret":"x"}`)}, "weird", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			summary, body := describeApproval(tc.a)
@@ -481,5 +487,46 @@ func TestParseChatLine(t *testing.T) {
 		if got := ParseChatLine(in); got != want {
 			t.Errorf("ParseChatLine(%q) = %+v, want %+v", in, got, want)
 		}
+	}
+}
+
+// A/D answer with the always choices, only when the approval offers them.
+func TestApprovalsAlwaysKeys(t *testing.T) {
+	tool := approval("a1", "s1", api.ApprovalAgentTool, api.ApprovalDetail{AgentTool: &api.AgentToolApproval{
+		Title: "Bash", RawInput: []byte(`{"command":"go test ./..."}`),
+		Options: []api.ApprovalChoice{
+			{Kind: api.ChoiceAllowOnce, Label: "Allow"},
+			{Kind: api.ChoiceAllowAlways, Label: "Always allow Bash(go test:*)"},
+			{Kind: api.ChoiceRejectOnce, Label: "Reject"},
+		},
+	}}, t)
+	a := NewApprovals("")
+	a.Set([]api.ApprovalSummary{tool})
+	if v := a.View(120, 12, Style{}); !strings.Contains(v, "[A]lways allow") || strings.Contains(v, "[D] always deny") {
+		t.Errorf("footer should offer A only:\n%s", v)
+	}
+
+	c := &fakeCaller{}
+	a.Key(context.Background(), c, "D")
+	if len(c.calls) != 0 || !strings.Contains(a.Notice, "not offered") {
+		t.Fatalf("D without reject_always: calls=%+v notice=%q", c.calls, a.Notice)
+	}
+	a.Key(context.Background(), c, "A")
+	if len(c.calls) != 1 {
+		t.Fatalf("calls = %+v", c.calls)
+	}
+	var p api.ApprovalRespondParams
+	if err := jsonUnmarshal(c.calls[0].Params, &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.ApprovalID != "a1" || !p.Approved || p.Choice != api.ChoiceAllowAlways {
+		t.Errorf("params = %+v", p)
+	}
+
+	// Native kinds offer no always choices.
+	native := NewApprovals("")
+	native.Set([]api.ApprovalSummary{approval("a2", "s1", api.ApprovalPaneOpen, api.ApprovalDetail{PaneOpen: &api.PaneOpenApproval{}}, t)})
+	if v := native.View(120, 12, Style{}); strings.Contains(v, "[A]") {
+		t.Errorf("native approval should not offer always:\n%s", v)
 	}
 }

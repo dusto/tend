@@ -48,11 +48,60 @@ type ApprovalDetail struct {
 // its ACP kind (edit/execute/read/…), and its full input are carried for the
 // client to review and decide. RawInput here is the real, populated tool input —
 // the streamed tool_call event's raw_input is empty at that point.
+//
+// Options are the ACP permission options the agent offered (kind + the agent's
+// own label); they become the approval's display choices (G-0014 R1). For a
+// native file write (Write/Edit/MultiEdit), Path is the resolved target and Diff
+// the unified diff of the proposed change against the file's current content,
+// computed when the approval is raised. OutsideWorktree marks a write whose
+// target resolves outside the session's worktree.
 type AgentToolApproval struct {
-	ToolCallID string          `json:"tool_call_id"`
-	Title      string          `json:"title"`
-	ToolKind   string          `json:"tool_kind,omitempty"`
-	RawInput   json.RawMessage `json:"raw_input,omitempty"`
+	ToolCallID      string           `json:"tool_call_id"`
+	Title           string           `json:"title"`
+	ToolKind        string           `json:"tool_kind,omitempty"`
+	RawInput        json.RawMessage  `json:"raw_input,omitempty"`
+	Options         []ApprovalChoice `json:"options,omitempty"`
+	Path            string           `json:"path,omitempty"`
+	Diff            string           `json:"diff,omitempty"`
+	OutsideWorktree bool             `json:"outside_worktree,omitempty"`
+}
+
+// Approval choices: how a client may answer an approval. They mirror the ACP
+// permission option kinds; the "always" kinds ask the agent to keep a standing
+// rule (tend stores none, G-0014 R3).
+const (
+	ChoiceAllowOnce    = "allow_once"
+	ChoiceAllowAlways  = "allow_always"
+	ChoiceRejectOnce   = "reject_once"
+	ChoiceRejectAlways = "reject_always"
+)
+
+// ApprovalChoice is one answer a client may offer: its kind (Choice*) and a
+// human label (the agent's own option name for agent_tool).
+type ApprovalChoice struct {
+	Kind  string `json:"kind"`
+	Label string `json:"label"`
+}
+
+// ApprovalDisplay is the daemon-built presentation of a pending approval. Every
+// client renders an approval from this block alone, never from Detail (G-0013):
+//   - Title: one-line headline ("Write src/foo.go", "Run: go test ./...").
+//   - Subtitle: session label, tool kind, and working directory.
+//   - Context: the agent's last message line, i.e. why it wants this.
+//   - Diff: unified diff of a proposed file change ("" when not applicable).
+//   - Command: the shell command for a run ("" when not applicable).
+//   - Body: further plain lines (inputs, paths, environment).
+//   - Risk: warnings to make prominent (e.g. "outside the worktree").
+//   - Choices: the answers the client may offer, in display order.
+type ApprovalDisplay struct {
+	Title    string           `json:"title"`
+	Subtitle string           `json:"subtitle,omitempty"`
+	Context  string           `json:"context,omitempty"`
+	Diff     string           `json:"diff,omitempty"`
+	Command  string           `json:"command,omitempty"`
+	Body     []string         `json:"body,omitempty"`
+	Risk     []string         `json:"risk,omitempty"`
+	Choices  []ApprovalChoice `json:"choices"`
 }
 
 // FilesystemAccessApproval is the decision context for reading a file that
@@ -128,22 +177,27 @@ type ApprovalListResult struct {
 }
 
 // ApprovalSummary is one pending approval as delivered to a client: the
-// gate-owned envelope (id, session, kind, expiry) plus the decision Detail
-// (api.ApprovalDetail).
+// gate-owned envelope (id, session, kind, expiry), the daemon-built Display that
+// clients render, and the typed decision Detail (api.ApprovalDetail), kept for
+// automation and debugging only.
 type ApprovalSummary struct {
 	ApprovalID ApprovalID      `json:"approval_id"`
 	SessionID  SessionID       `json:"session_id"`
 	Kind       string          `json:"kind"`
 	ExpiresAt  time.Time       `json:"expires_at,omitzero"`
+	Display    ApprovalDisplay `json:"display"`
 	Detail     json.RawMessage `json:"detail,omitempty"`
 }
 
 // ApprovalRespondParams resolves a pending approval. Only prompt-capable clients
-// may call it.
+// may call it. Choice, when set, must be one of the approval's display choices
+// and agree with Approved (an allow_* kind iff approved); absent, it means
+// allow_once when approved and reject_once otherwise (G-0014 R2).
 type ApprovalRespondParams struct {
 	ApprovalID ApprovalID `json:"approval_id"`
 	Approved   bool       `json:"approved"`
 	Reason     string     `json:"reason,omitempty"`
+	Choice     string     `json:"choice,omitempty"`
 }
 
 // ApprovalRespondResult is the (empty) acknowledgement that a respond was
