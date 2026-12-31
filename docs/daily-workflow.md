@@ -158,11 +158,16 @@ Tasks are optional—you can converse and approve edits in task-less sessions at
 time. When a repo has `.beads/` or matches a `[[tasks.rules]]` entry in `config.toml`
 (see [Configuration](configuration.md#task-sources-taskssources-and-tasksrules)):
 
-- **`:TendTaskNew`** — author a task in a Markdown form (`# Title`, `# Description`,
-  `# Acceptance criteria`, `# Labels`, `# Priority`; `<C-s>` submits, `q`/`<Esc>`
-  cancels).
-- **`:TendTaskPick`** — pick a task from the workspace backlog and attach it to a new
-  or existing session (`"+ New session"` is always offered first).
+- **`:[range]TendTaskNew`** — author a task in a Markdown form (`# Title`,
+  `# Description`, `# Acceptance criteria`, `# Labels`, `# Priority`). A visual
+  selection prefills the title and description (with a deletable `Source:` line).
+  `<C-s>` creates the task; `<C-d>` creates it and opens the delegate picker;
+  `q`/`<Esc>` cancels.
+- **Delegate picker** — lists `+ New session · <provider>` for every provider the
+  daemon has enabled (your default first), then the running sessions. The provider you
+  pick becomes the default, so `:TendProvider` is optional.
+- **`:TendTaskDelegate`** — open the delegate picker for the current task.
+- **`:TendTaskPick`** — pick a task from the workspace backlog, then delegate it.
 - **`:TendClaim`** — claim the focused task for your configured assignee (default
   `$USER`).
 - **Chat slash commands:** `/tasks`, `/task`, `/claim`, `/comment`, `/close`.

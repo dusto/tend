@@ -120,8 +120,8 @@ Send a prompt in `:TendChat` asking the agent to inspect and edit a file:
   approvals at any time. Pending approvals never expire by TTL; cancelling a turn
   (`:TendStop`) evicts its pending approvals automatically.
 - Review changes with `:TendDiff` or `:TendOpenChanges`.
-- *(Optional)* Attach a beads task with `:TendTaskNew` / `:TendTaskPick` to track work
-  alongside sessions.
+- *(Optional)* Select text and run `:'<,'>TendTaskNew` to turn it into a beads task;
+  press `<C-d>` to create it and hand it to a new session on any enabled provider.
 
 ## 6. Optional: attach peer clients
 
